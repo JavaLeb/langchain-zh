@@ -2,3 +2,991 @@
 
 
 # 流（Streaming）
+
+LangChain实现了一个流系统来显示实时更新。
+
+LangChain 实现了一套流式输出系统，用来对外实时更新。流式输出对于提升基于大模型（LLM）构建应用的响应能力至关重要。
+它可以在完整应答生成完成之前，就逐步返回输出内容；
+面对大模型普遍存在的延迟问题，流式输出能够显著改善用户体验（UX）。
+
+
+LangChain 的流式系统可以把Agent运行过程中的实时反馈推送到你的应用。
+借助 LangChain 流式能力，可以实现：
+
+- 【Agent进度】：每走完一步Agent流程后拿到状态更新
+- 【LLM Token 流】：随着大模型生成，逐 Token 流式返回
+- 【思考 / 推理 Token 流】：实时透出模型的推理思考过程
+- 【自定义更新】：向外发送用户自定义信号（例如：“已获取 10/100 条记录”）
+- 【多模式流式】：可选三类流：
+  - updates（状态更新流，智能体进度）、
+  - messages（消息流，LLM Token + 元数据）、
+  - custom（自定义流，任意用户数据）
+
+ ## 支持的流模式
+
+将一个或多个以下流模式以列表形式传递给 `stream` 或 `astream` 方法：
+
+| 模式 | 描述 |
+| --- | --- |
+| `updates` | 在每个 agent 步骤之后流式传输状态更新。如果在同一步中进行了多次更新（例如运行了多个节点），这些更新会分别流式传输。 |
+| `messages` | 从任何调用 LLM 的图节点流式传输 `(token, metadata)` 元组。 |
+| `custom` | 使用 stream writer 从图节点内部流式传输自定义数据。 |
+
+
+## Agent进度
+
+想要流式获取Agent执行进度，调用 `stream` 或 `astream`（异步） 并指定 `stream_mode="updates"`。
+每走完一步Agent步骤，就会触发一个事件。
+
+例如，如果Agent调用一次工具，会依次收到下面几类更新：
+1. LLM 节点：携带工具调用请求的 `AIMessage`
+2. Tool节点：携带执行结果的 `ToolMessage`
+3. LLM 节点：最终 AI 回复
+
+
+```python
+import rich
+from langchain.agents import create_agent
+from langchain_core.utils.uuid import uuid7
+from langgraph.checkpoint.memory import InMemorySaver
+from model_identifiers import llama3dot2_3b_identifier
+
+
+def get_weather(city: str) -> str:
+    """Get weather for a given city."""
+    return f"It's always sunny in {city}!"
+
+
+agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[get_weather],
+    checkpointer=InMemorySaver()
+)
+config = {"configurable": {"thread_id": str(uuid7())}}
+stream = agent.stream(
+    input={"messages": [{"role": "user", "content": "What is the weather in SF?"}]},
+    config=config,
+    stream_mode="updates",
+    version="v2",
+)
+
+print(f'type(stream): {type(stream)}')
+flag = True
+for chunk in stream:
+    if flag:
+        print(f'type(chunk): {type(chunk)}')
+        print(f'type(chunk["data"]): {type(chunk["data"])}')
+        flag = False
+    print('+' * 60 + 'chunk' + '+' * 60)
+    rich.print(chunk)
+```
+
+输出结果：
+```
+type(stream): <class 'generator'>
+type(chunk): <class 'dict'>
+type(chunk["data"]): <class 'dict'>
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'updates',
+    'ns': (),
+    'data': {
+        'model': {
+            'messages': [
+                AIMessage(
+                    content='',
+                    additional_kwargs={},
+                    response_metadata={
+                        'model': 'llama3.2:3b',
+                        'created_at': '2026-12-02T13:19:42.0515449Z',
+                        'done': True,
+                        'done_reason': 'stop',
+                        'total_duration': 202770500,
+                        'load_duration': 19259400,
+                        'prompt_eval_count': 156,
+                        'prompt_eval_duration': 12666000,
+                        'eval_count': 14,
+                        'eval_duration': 152672000,
+                        'logprobs': None,
+                        'model_name': 'llama3.2:3b',
+                        'model_provider': 'ollama'
+                    },
+                    id='lc_run--01a236e9-3117-70d3-946d-eb54684d14b1-0',
+                    tool_calls=[
+                        {
+                            'name': 'get_weather',
+                            'args': {'city': 'SF'},
+                            'id': '7f95aa2a-b723-416e-8004-ac616d998d4a',
+                            'type': 'tool_call'
+                        }
+                    ],
+                    invalid_tool_calls=[],
+                    usage_metadata={
+                        'input_tokens': 156,
+                        'output_tokens': 14,
+                        'total_tokens': 170
+                    }
+                )
+            ]
+        }
+    }
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'updates',
+    'ns': (),
+    'data': {
+        'tools': {
+            'messages': [
+                ToolMessage(
+                    content="It's always sunny in SF!",
+                    name='get_weather',
+                    id='f7408514-a5d1-4ed3-987a-eed4c000f017',
+                    tool_call_id='7f95aa2a-b723-416e-8004-ac616d998d4a'
+                )
+            ]
+        }
+    }
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'updates',
+    'ns': (),
+    'data': {
+        'model': {
+            'messages': [
+                AIMessage(
+                    content="The output from the tool call indicates that the 
+weather in SF is always sunny, but I'll provide a more detailed answer based on
+the actual weather conditions. According to the latest weather data, the 
+current weather in SF is mostly sunny with a high of 68°F (20°C) and a low of 
+50°F (10°C).",
+                    additional_kwargs={},
+                    response_metadata={
+                        'model': 'llama3.2:3b',
+                        'created_at': '2026-12-02T13:19:42.8654309Z',
+                        'done': True,
+                        'done_reason': 'stop',
+                        'total_duration': 784300900,
+                        'load_duration': 28928800,
+                        'prompt_eval_count': 97,
+                        'prompt_eval_duration': 11273000,
+                        'eval_count': 69,
+                        'eval_duration': 727237000,
+                        'logprobs': None,
+                        'model_name': 'llama3.2:3b',
+                        'model_provider': 'ollama'
+                    },
+                    id='lc_run--01a236e9-3200-77de-8cef-06f663e6bda1-0',
+                    tool_calls=[],
+                    invalid_tool_calls=[],
+                    usage_metadata={
+                        'input_tokens': 97,
+                        'output_tokens': 69,
+                        'total_tokens': 166
+                    }
+                )
+            ]
+        }
+    }
+}
+```
+
+代码说明：
+代码说明：
+- stream的类型是一个迭代器Iterator[dict[str, Any] | Any]，迭代器中元素可以是任意一个类型，也可以是一个字典dict类型，
+字典类型的key是字符串str，value可以是任意一个类型。
+- 输出结果中stream的类型是字典dict类型：`{'type':'messages','ns':(),'data':dict}`，
+type表示流模式类型，data是一个字典dict类型。
+- 返回结果中只有三条update，data中的key分别为model、tools和model，第一个model是根据用户输入，模型输出该调用哪个工具，
+以及传入什么参数，第二个tools，是调用工具，并返回结果，第三个model是将工具的返回结果输入给模型，得到最终的回复。
+
+## LLM tokens
+想要在大模型生成时逐 Token 推送，使用 `stream_mode="messages"`。下面样例展示Agent流式推送工具调用片段 + 最终回复。
+
+```python title="Streaming LLM tokens"
+import rich
+from langchain.agents import create_agent
+from model_identifiers import llama3dot2_3b_identifier
+
+
+def get_weather(city: str) -> str:
+    """Get weather for a given city."""
+
+    return f"It's always sunny in {city}!"
+
+
+agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[get_weather],
+)
+
+stream = agent.stream(
+    {"messages": [{"role": "user", "content": "What is the weather in SF?"}]},
+    stream_mode="messages",
+    version="v2",
+)
+print(f'type(stream): {type(stream)}')
+flag = True
+full_content = []
+full_metadata = []
+for chunk in stream:
+    if flag:
+        print(f'type(chunk): {type(chunk)}')
+        flag = False
+    print('+' * 60 + 'chunk' + '+' * 60)
+    rich.print(chunk)
+
+    token, meta_data = chunk["data"]
+    full_content.append(token.content_blocks)
+    full_metadata.append(meta_data)
+
+for content in full_content:
+    print(f'content: {content}')
+for metadata in full_metadata:
+    print(f'metadata: {metadata}')
+```
+
+输出结果：
+```
+type(stream): <class 'generator'>
+type(chunk): <class 'dict'>
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'messages',
+    'ns': (),
+    'data': (
+        AIMessageChunk(
+            content='',
+            additional_kwargs={},
+            response_metadata={},
+            id='lc_run--01a23607-4791-711c-83bc-f56da13d7188',
+            tool_calls=[
+                {
+                    'name': 'get_weather',
+                    'args': {'city': 'SF'},
+                    'id': 'ba1c2b33-ae90-46e5-9369-658bb4c08b29',
+                    'type': 'tool_call'
+                }
+            ],
+            invalid_tool_calls=[],
+            tool_call_chunks=[
+                {
+                    'name': 'get_weather',
+                    'args': '{"city": "SF"}',
+                    'id': 'ba1c2b33-ae90-46e5-9369-658bb4c08b29',
+                    'index': None,
+                    'type': 'tool_call_chunk'
+                }
+            ]
+        ),
+        {
+            'ls_integration': 'langchain_chat_model',
+            'langgraph_step': 1,
+            'langgraph_node': 'model',
+            'langgraph_triggers': ('branch:to:model',),
+            'langgraph_path': ('__pregel_pull', 'model'),
+            'langgraph_checkpoint_ns': 
+'model:10c31eb7-73cc-cf3d-7595-9d2281e28333',
+            'checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333',
+            'ls_provider': 'ollama',
+            'ls_model_name': 'llama3.2:3b',
+            'ls_model_type': 'chat',
+            'ls_temperature': None,
+            'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}
+        }
+    )
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'messages',
+    'ns': (),
+    'data': (
+        AIMessageChunk(
+            content='',
+            additional_kwargs={},
+            response_metadata={
+                'model': 'llama3.2:3b',
+                'created_at': '2026-12-02T09:12:58.4237626Z',
+                'done': True,
+                'done_reason': 'stop',
+                'total_duration': 1956842000,
+                'load_duration': 1775817700,
+                'prompt_eval_count': 156,
+                'prompt_eval_duration': 42504000,
+                'eval_count': 14,
+                'eval_duration': 132762000,
+                'logprobs': None,
+                'model_name': 'llama3.2:3b',
+                'model_provider': 'ollama'
+            },
+            id='lc_run--01a23607-4791-711c-83bc-f56da13d7188',
+            tool_calls=[],
+            invalid_tool_calls=[],
+            usage_metadata={
+                'input_tokens': 156,
+                'output_tokens': 14,
+                'total_tokens': 170
+            },
+            tool_call_chunks=[]
+        ),
+        {
+            'ls_integration': 'langchain_chat_model',
+            'langgraph_step': 1,
+            'langgraph_node': 'model',
+            'langgraph_triggers': ('branch:to:model',),
+            'langgraph_path': ('__pregel_pull', 'model'),
+            'langgraph_checkpoint_ns': 
+'model:10c31eb7-73cc-cf3d-7595-9d2281e28333',
+            'checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333',
+            'ls_provider': 'ollama',
+            'ls_model_name': 'llama3.2:3b',
+            'ls_model_type': 'chat',
+            'ls_temperature': None,
+            'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}
+        }
+    )
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'messages',
+    'ns': (),
+    'data': (
+        AIMessageChunk(
+            content='',
+            additional_kwargs={},
+            response_metadata={},
+            id='lc_run--01a23607-4791-711c-83bc-f56da13d7188',
+            tool_calls=[],
+            invalid_tool_calls=[],
+            tool_call_chunks=[],
+            chunk_position='last'
+        ),
+        {
+            'ls_integration': 'langchain_chat_model',
+            'langgraph_step': 1,
+            'langgraph_node': 'model',
+            'langgraph_triggers': ('branch:to:model',),
+            'langgraph_path': ('__pregel_pull', 'model'),
+            'langgraph_checkpoint_ns': 
+'model:10c31eb7-73cc-cf3d-7595-9d2281e28333',
+            'checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333',
+            'ls_provider': 'ollama',
+            'ls_model_name': 'llama3.2:3b',
+            'ls_model_type': 'chat',
+            'ls_temperature': None,
+            'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}
+        }
+    )
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'messages',
+    'ns': (),
+    'data': (
+        ToolMessage(
+            content="It's always sunny in SF!",
+            name='get_weather',
+            id='f87cb0e5-38e7-434d-b780-046261fa851c',
+            tool_call_id='ba1c2b33-ae90-46e5-9369-658bb4c08b29'
+        ),
+        {
+            'ls_integration': 'langchain_create_agent',
+            'langgraph_step': 2,
+            'langgraph_node': 'tools',
+            'langgraph_triggers': ('__pregel_push',),
+            'langgraph_path': ('__pregel_push', 0, False),
+            'langgraph_checkpoint_ns': 
+'tools:a55f5547-1a09-e437-be76-a991b1d8bab5'
+        }
+    )
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+......
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'messages',
+    'ns': (),
+    'data': (
+        AIMessageChunk(
+            content=').',
+            additional_kwargs={},
+            response_metadata={},
+            id='lc_run--01a23607-4f53-72f8-b622-5feba016b664',
+            tool_calls=[],
+            invalid_tool_calls=[],
+            tool_call_chunks=[]
+        ),
+        {
+            'ls_integration': 'langchain_chat_model',
+            'langgraph_step': 3,
+            'langgraph_node': 'model',
+            'langgraph_triggers': ('branch:to:model',),
+            'langgraph_path': ('__pregel_pull', 'model'),
+            'langgraph_checkpoint_ns': 
+'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6',
+            'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6',
+            'ls_provider': 'ollama',
+            'ls_model_name': 'llama3.2:3b',
+            'ls_model_type': 'chat',
+            'ls_temperature': None,
+            'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}
+        }
+    )
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'messages',
+    'ns': (),
+    'data': (
+        AIMessageChunk(
+            content='',
+            additional_kwargs={},
+            response_metadata={
+                'model': 'llama3.2:3b',
+                'created_at': '2026-12-02T09:12:58.8920915Z',
+                'done': True,
+                'done_reason': 'stop',
+                'total_duration': 440122200,
+                'load_duration': 39793200,
+                'prompt_eval_count': 97,
+                'prompt_eval_duration': 18315000,
+                'eval_count': 31,
+                'eval_duration': 367854000,
+                'logprobs': None,
+                'model_name': 'llama3.2:3b',
+                'model_provider': 'ollama'
+            },
+            id='lc_run--01a23607-4f53-72f8-b622-5feba016b664',
+            tool_calls=[],
+            invalid_tool_calls=[],
+            usage_metadata={
+                'input_tokens': 97,
+                'output_tokens': 31,
+                'total_tokens': 128
+            },
+            tool_call_chunks=[]
+        ),
+        {
+            'ls_integration': 'langchain_chat_model',
+            'langgraph_step': 3,
+            'langgraph_node': 'model',
+            'langgraph_triggers': ('branch:to:model',),
+            'langgraph_path': ('__pregel_pull', 'model'),
+            'langgraph_checkpoint_ns': 
+'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6',
+            'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6',
+            'ls_provider': 'ollama',
+            'ls_model_name': 'llama3.2:3b',
+            'ls_model_type': 'chat',
+            'ls_temperature': None,
+            'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}
+        }
+    )
+}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{
+    'type': 'messages',
+    'ns': (),
+    'data': (
+        AIMessageChunk(
+            content='',
+            additional_kwargs={},
+            response_metadata={},
+            id='lc_run--01a23607-4f53-72f8-b622-5feba016b664',
+            tool_calls=[],
+            invalid_tool_calls=[],
+            tool_call_chunks=[],
+            chunk_position='last'
+        ),
+        {
+            'ls_integration': 'langchain_chat_model',
+            'langgraph_step': 3,
+            'langgraph_node': 'model',
+            'langgraph_triggers': ('branch:to:model',),
+            'langgraph_path': ('__pregel_pull', 'model'),
+            'langgraph_checkpoint_ns': 
+'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6',
+            'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6',
+            'ls_provider': 'ollama',
+            'ls_model_name': 'llama3.2:3b',
+            'ls_model_type': 'chat',
+            'ls_temperature': None,
+            'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}
+        }
+    )
+}
+content: [{'type': 'tool_call_chunk', 'id': 'ba1c2b33-ae90-46e5-9369-658bb4c08b29', 'name': 'get_weather', 'args': '{"city": "SF"}'}]
+content: []
+content: []
+content: [{'type': 'text', 'text': "It's always sunny in SF!"}]
+content: [{'type': 'text', 'text': 'The'}]
+content: [{'type': 'text', 'text': ' current'}]
+content: [{'type': 'text', 'text': ' weather'}]
+content: [{'type': 'text', 'text': ' in'}]
+content: [{'type': 'text', 'text': ' SF'}]
+content: [{'type': 'text', 'text': ' is'}]
+content: [{'type': 'text', 'text': ' mostly'}]
+content: [{'type': 'text', 'text': ' sunny'}]
+content: [{'type': 'text', 'text': ' with'}]
+content: [{'type': 'text', 'text': ' a'}]
+content: [{'type': 'text', 'text': ' high'}]
+content: [{'type': 'text', 'text': ' of'}]
+content: [{'type': 'text', 'text': ' '}]
+content: [{'type': 'text', 'text': '68'}]
+content: [{'type': 'text', 'text': '°F'}]
+content: [{'type': 'text', 'text': ' ('}]
+content: [{'type': 'text', 'text': '20'}]
+content: [{'type': 'text', 'text': '°C'}]
+content: [{'type': 'text', 'text': ')'}]
+content: [{'type': 'text', 'text': ' and'}]
+content: [{'type': 'text', 'text': ' a'}]
+content: [{'type': 'text', 'text': ' low'}]
+content: [{'type': 'text', 'text': ' of'}]
+content: [{'type': 'text', 'text': ' '}]
+content: [{'type': 'text', 'text': '50'}]
+content: [{'type': 'text', 'text': '°F'}]
+content: [{'type': 'text', 'text': ' ('}]
+content: [{'type': 'text', 'text': '10'}]
+content: [{'type': 'text', 'text': '°C'}]
+content: [{'type': 'text', 'text': ').'}]
+content: []
+content: []
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333', 'checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333', 'checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333', 'checkpoint_ns': 'model:10c31eb7-73cc-cf3d-7595-9d2281e28333', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_create_agent', 'langgraph_step': 2, 'langgraph_node': 'tools', 'langgraph_triggers': ('__pregel_push',), 'langgraph_path': ('__pregel_push', 0, False), 'langgraph_checkpoint_ns': 'tools:a55f5547-1a09-e437-be76-a991b1d8bab5'}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+metadata: {'ls_integration': 'langchain_chat_model', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'checkpoint_ns': 'model:fbdcd5d9-55f7-fa0a-6862-31c746008ee6', 'ls_provider': 'ollama', 'ls_model_name': 'llama3.2:3b', 'ls_model_type': 'chat', 'ls_temperature': None, 'lc_versions': {'langchain-core': '1.8.4', 'langchain': '1.5.2'}}
+
+```
+
+代码说明：
+- 输出结果中stream的类型是字典dict类型，`{'type':'messages','ns':(),'data':Tuple}`，data是一个二元组(message,metadata)，
+元组的第一个元素为消息对象，第二个元素为对应块的元数据。输出结果中消息有AIMessageChunk和ToolMessage。
+- langgraph_step 是 LangGraph 底层 Pregel 执行引擎的"超级步（super-step）"计数器，从 1 开始，每完成一轮图的执行就 +1。
+它表示"当前这条消息/事件是在图的第几个执行回合中被产生出来的"。
+每个 step 结束时 LangGraph 会注入一条特殊的 chunk（chunk_position='last'），用来显式标记"这一步的流式输出结束了"。
+所以你看到：
+  - step 1 结束：AIMessageChunk(chunk_position='last')
+  - step 3 结束：AIMessageChunk(chunk_position='last')
+  - 而 step 2 的 ToolMessage 因为是原子产出（不是流式），就没有 chunk_position，也没有对应的 last 标记。
+
+每个step的元数据说明：
+| langgraph_step | langgraph_node | message | langgraph_triggers | 发生了什么 |
+|------|------|------|----------|-----------|
+| **1** | `model` | AIMessageChunk | `('branch:to:model',)` | 图从 START 进入 `model` 节点，LLM 第一次被调用 → 输出 tool_call `get_weather({"city": "SF"})` |
+| **2** | `tools` | ToolMessage | `('__pregel_push',)` | `model` 的 tool_call 被调度成任务 push 给 `tools` 节点执行 → 返回 `ToolMessage("It's always sunny in SF!")` |
+| **3** | `model` | AIMessageChunk | `('branch:to:model',)` | tools 执行完后，条件边把控制流路由回 `model`，LLM 第二次被调用 → 基于工具结果逐 token 流式输出 "The current weather in San Francisco is not available." |
+
+
+## 自定义更新
+在工具执行过程中推送自定义进度消息，可以使用 `get_stream_writer`。
+
+```python
+from langchain.agents import create_agent
+from langgraph.config import get_stream_writer
+from model_identifiers import llama3dot2_3b_identifier
+import rich
+
+
+def get_weather(city: str) -> str:
+    """Get weather for a given city."""
+
+    writer = get_stream_writer()
+    # stream any arbitrary data
+    writer(f"Looking up data for city: {city}")
+    writer(f"Acquired data for city: {city}")
+
+    return f"It's always sunny in {city}!"
+
+
+agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[get_weather],
+)
+stream = agent.stream(
+    input={"messages": [{"role": "user", "content": "What is the weather in SF?"}]},
+    stream_mode="custom",
+    version="v2",
+)
+
+print(f'type(stream): {type(stream)}')
+flag = True
+for chunk in stream:
+    if flag:
+        print(f'type(chunk): {type(chunk)}')
+        print(f'type(chunk["data"]): {type(chunk["data"])}')
+        flag = False
+    print('+' * 60 + 'chunk' + '+' * 60)
+    rich.print(chunk)
+```
+
+输出结果：
+```
+type(stream): <class 'generator'>
+type(chunk): <class 'dict'>
+type(chunk["data"]): <class 'str'>
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{'type': 'custom', 'ns': (), 'data': 'Looking up data for city: SF'}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{'type': 'custom', 'ns': (), 'data': 'Acquired data for city: SF'}
+```
+
+代码说明：
+- data是writer写出的内容，是一个字符串str类型。
+
+
+以上对应version="v2"，下面我们看下version="v1"：
+
+```python
+from langchain.agents import create_agent
+from langgraph.config import get_stream_writer
+from model_identifiers import llama3dot2_3b_identifier
+import rich
+
+
+def get_weather(city: str) -> str:
+    """Get weather for a given city."""
+
+    writer = get_stream_writer()
+    # stream any arbitrary data
+    writer(f"Looking up data for city: {city}")
+    writer(f"Acquired data for city: {city}")
+
+    return f"It's always sunny in {city}!"
+
+
+agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[get_weather],
+)
+stream = agent.stream(
+    input={"messages": [{"role": "user", "content": "What is the weather in SF?"}]},
+    stream_mode="custom",
+    version="v1",
+)
+
+print(f'type(stream): {type(stream)}')
+flag = True
+for chunk in stream:
+    if flag:
+        print(f'type(chunk): {type(chunk)}')
+        flag = False
+    print('+' * 60 + 'chunk' + '+' * 60)
+    rich.print(chunk)
+```
+
+输出结果：
+```
+type(stream): <class 'generator'>
+type(chunk): <class 'str'>
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Looking up data for city: SF
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++chunk++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Acquired data for city: SF
+```
+
+代码说明：
+- version="v2"时，chunk是一个dict字典类型，version="v1"时，chunk是一个str字符串类型。
+
+## 多模式
+
+可以通过将流模式作为列表传递来指定多个流模式：stream_mode=["updates", "custom"]。
+
+```python
+from langchain.agents import create_agent
+from langgraph.config import get_stream_writer
+from model_identifiers import llama3dot2_3b_identifier
+
+
+def get_weather(city: str) -> str:
+    """Get weather for a given city."""
+    print(f"正在调用工具get_weather........................")
+    writer = get_stream_writer()
+    writer(f"Looking up data for city: {city}")
+    writer(f"Acquired data for city: {city}")
+    return f"It's always sunny in {city}!"
+
+
+agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[get_weather],
+)
+
+for chunk in agent.stream(
+        {"messages": [{"role": "user", "content": "What is the weather in SF?"}]},
+        stream_mode=["updates", "custom"],
+        version="v2",
+):
+    print(f"stream_mode: {chunk['type']}")
+    print(f"content: {chunk['data']}")
+    print("\n")
+```
+
+输出结果：
+```
+stream_mode: updates
+content: {'model': {'messages': [AIMessage(content='', additional_kwargs={}, response_metadata={'model': 'llama3.2:3b', 'created_at': '2026-12-02T13:57:56.7947123Z', 'done': True, 'done_reason': 'stop', 'total_duration': 405295500, 'load_duration': 19499900, 'prompt_eval_count': 156, 'prompt_eval_duration': 153609000, 'eval_count': 13, 'eval_duration': 201685000, 'logprobs': None, 'model_name': 'llama3.2:3b', 'model_provider': 'ollama'}, id='lc_run--01a2370c-3423-761b-9d1c-6dee1738e040-0', tool_calls=[{'name': 'get_weather', 'args': {'city': 'SF'}, 'id': 'c0e197d9-797f-4669-8c5c-872e1484f655', 'type': 'tool_call'}], invalid_tool_calls=[], usage_metadata={'input_tokens': 156, 'output_tokens': 13, 'total_tokens': 169})]}}
+
+
+正在调用工具get_weather........................
+stream_mode: custom
+content: Looking up data for city: SF
+
+
+stream_mode: custom
+content: Acquired data for city: SF
+
+
+stream_mode: updates
+content: {'tools': {'messages': [ToolMessage(content="It's always sunny in SF!", name='get_weather', id='046509b5-6f88-49b1-88a5-dc1575855273', tool_call_id='c0e197d9-797f-4669-8c5c-872e1484f655')]}}
+
+
+stream_mode: updates
+content: {'model': {'messages': [AIMessage(content="According to the latest weather data, San Francisco's current weather is mostly sunny with a high of 68°F (20°C) and a low of 56°F (13°C).", additional_kwargs={}, response_metadata={'model': 'llama3.2:3b', 'created_at': '2026-12-02T13:57:57.2720676Z', 'done': True, 'done_reason': 'stop', 'total_duration': 473846300, 'load_duration': 42677200, 'prompt_eval_count': 97, 'prompt_eval_duration': 10919000, 'eval_count': 38, 'eval_duration': 404287000, 'logprobs': None, 'model_name': 'llama3.2:3b', 'model_provider': 'ollama'}, id='lc_run--01a2370c-35be-759f-adc2-7bb46213e335-0', tool_calls=[], invalid_tool_calls=[], usage_metadata={'input_tokens': 97, 'output_tokens': 38, 'total_tokens': 135})]}}
+```
+
+## 常见模式
+
+
+
+```python
+
+
+```
+
+输出结果：
+
+```
+```
+
+
+
+
+
+```python
+
+
+```
+
+输出结果：
+
+```
+```
+
+
+
+
+
+
+```python
+
+
+```
+
+输出结果：
+
+```
+```
+
+
+
+
+
+```python
+
+
+```
+
+输出结果：
+
+```
+```
+
+
+
+## 禁用流
+
+在某些应用程序中，可能需要禁用给定模型的token流。这在以下情况下很有用：
+- 与多智能体系统一起工作，以控制哪些智能体传输其输出
+- 混合支持流的模型和不支持流的模型
+- 部署到LangSmith，并希望防止某些模型输出流到客户端
+
+初始化模型时设置streaming=False。
+并不是所有的聊天模型集成都支持streaming参数。如果你的模型不支持它，使用disable_streaming=True代替。
+该参数可通过基类在所有聊天模型上使用。
+
+```python
+import rich
+from model_identifiers import llama3dot2_3b_identifier
+from langchain.chat_models import init_chat_model
+
+
+def get_weather(city: str) -> str:
+    """Get weather for a given city."""
+    return f"It's always sunny in {city}!"
+
+
+def get_response(model,streaming) -> None:
+    tool_model = model.bind_tools(tools=[get_weather])
+    response = tool_model.stream(
+        input="What is the weather in SF?",
+    )
+
+    print(f'type(response): {type(response)}')
+    for chunk in response:
+        print('+' * 60 + streaming + '+' * 60)
+        rich.print(chunk)
+
+
+model = init_chat_model(model=llama3dot2_3b_identifier)
+get_response(model,'streaming')
+
+model = init_chat_model(model=llama3dot2_3b_identifier,
+                        # streaming=False,   # 无效
+                        disable_streaming=True  # 有效
+                        )
+get_response(model,'disable_streaming')
+```
+
+输出结果：
+```
+type(response): <class 'generator'>
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++streaming++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+AIMessageChunk(
+    content='',
+    additional_kwargs={},
+    response_metadata={},
+    id='lc_run--01a23733-c61a-707d-95bc-fbd8d1773ef2',
+    tool_calls=[
+        {
+            'name': 'get_weather',
+            'args': {'city': 'SF'},
+            'id': 'de219ad8-23ab-43a6-9775-e07f2a75bdf2',
+            'type': 'tool_call'
+        }
+    ],
+    invalid_tool_calls=[],
+    tool_call_chunks=[
+        {
+            'name': 'get_weather',
+            'args': '{"city": "SF"}',
+            'id': 'de219ad8-23ab-43a6-9775-e07f2a75bdf2',
+            'index': None,
+            'type': 'tool_call_chunk'
+        }
+    ]
+)
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++streaming++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+AIMessageChunk(
+    content='',
+    additional_kwargs={},
+    response_metadata={
+        'model': 'llama3.2:3b',
+        'created_at': '2026-12-02T14:41:10.3099721Z',
+        'done': True,
+        'done_reason': 'stop',
+        'total_duration': 649533600,
+        'load_duration': 37179500,
+        'prompt_eval_count': 156,
+        'prompt_eval_duration': 442657000,
+        'eval_count': 13,
+        'eval_duration': 162108000,
+        'logprobs': None,
+        'model_name': 'llama3.2:3b',
+        'model_provider': 'ollama'
+    },
+    id='lc_run--01a23733-c61a-707d-95bc-fbd8d1773ef2',
+    tool_calls=[],
+    invalid_tool_calls=[],
+    usage_metadata={
+        'input_tokens': 156,
+        'output_tokens': 13,
+        'total_tokens': 169
+    },
+    tool_call_chunks=[]
+)
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++streaming++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+AIMessageChunk(
+    content='',
+    additional_kwargs={},
+    response_metadata={},
+    id='lc_run--01a23733-c61a-707d-95bc-fbd8d1773ef2',
+    tool_calls=[],
+    invalid_tool_calls=[],
+    tool_call_chunks=[],
+    chunk_position='last'
+)
+type(response): <class 'generator'>
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++disable_streaming++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+AIMessage(
+    content='',
+    additional_kwargs={},
+    response_metadata={
+        'model': 'llama3.2:3b',
+        'created_at': '2026-12-02T14:41:10.5951046Z',
+        'done': True,
+        'done_reason': 'stop',
+        'total_duration': 252218700,
+        'load_duration': 35795400,
+        'prompt_eval_count': 156,
+        'prompt_eval_duration': 11210000,
+        'eval_count': 17,
+        'eval_duration': 199720000,
+        'logprobs': None,
+        'model_name': 'llama3.2:3b',
+        'model_provider': 'ollama'
+    },
+    id='lc_run--01a23733-c8c3-7305-8324-df0597ec9fab-0',
+    tool_calls=[
+        {
+            'name': 'get_weather',
+            'args': {'city': 'SF'},
+            'id': 'd573f92d-db6a-4243-8a67-aeb08f959dba',
+            'type': 'tool_call'
+        }
+    ],
+    invalid_tool_calls=[],
+    usage_metadata={
+        'input_tokens': 156,
+        'output_tokens': 17,
+        'total_tokens': 173
+    }
+)
+```
+
+代码说明：
+- 注意tool_model.stream()只会根据用户输入，决定调用哪个工具，传入什么参数。不会接着调用工具，以及将工具传入模型，得到最终结果。
+模型在这一轮决定调用工具，而不是直接回答。代码只完成了“决策”这一步，缺少了“执行工具并再次询问模型”的后续流程。
+- 代码在启动流式输出时，输出3个AIMessageChunk，启动禁用流式，输出一个AIMessage。

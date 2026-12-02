@@ -41,7 +41,15 @@ const sidebars: SidebarsConfig = {
         'langchain/core-components/event_streaming',
         ],
     },
-
+    {
+      type: 'category',
+      label: '中间件',
+      collapsible: true, // 设为 true 可折叠
+      items: ['langchain/middleware/overview', 
+        'langchain/middleware/prebuilt_middleware',
+        'langchain/middleware/custom_middleware',
+      ],
+    },
   ],
 
     langGraphSidebar: [

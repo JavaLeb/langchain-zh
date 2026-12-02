@@ -1,0 +1,476 @@
+
+
+# 内置中间件（Prebuilt Middleware）
+
+LangChain为常见用例提供预构建的中间件。每个中间件都是生产就绪的，可以根据特定需求进行配置。
+
+## 提供商无关中间件（Provider-agnostic middleware）
+
+下述中间件是与提供商无关的，可适配任意大模型服务商：
+
+| 中间件 | 类型 |说明 |
+| ---- | ---- | ---- |
+| [tool error](https://docs.langchain.com/oss/python/langchain/middleware/built-in#tool-error) | ToolErrorMiddleware | 捕获工具执行异常，并转换为可供模型识别的错误信息。 |
+| [tool retry](https://docs.langchain.com/oss/python/langchain/middleware/built-in#tool-retry) | ToolRetryMiddleware | 对失败的工具调用自动重试，采用指数退避策略。 |
+| [model retry](https://docs.langchain.com/oss/python/langchain/middleware/built-in#model-retry) | ModelRetryMiddleware | 对失败的模型调用自动重试，采用指数退避策略。 |
+| [model fallback](https://docs.langchain.com/oss/python/langchain/middleware/built-in#model-fallback) | ModelFallbackMiddleware | 主模型调用失败时，自动切换至备用模型。 |
+| [model refusal](https://docs.langchain.com/oss/python/langchain/middleware/built-in#model-refusal) | ModelRefusalMiddleware | 当模型拒绝回答时抛出错误，而不是将拒绝内容当作最终回复。 |
+| [summarization](https://docs.langchain.com/oss/python/langchain/middleware/built-in#summarization) | SummarizationMiddleware | 对话上下文接近 Token 上限时，自动对历史消息做摘要压缩。 |
+| [human-in-the-loop](https://docs.langchain.com/oss/python/langchain/middleware/built-in#human-in-the-loop) | HumanInTheLoopMiddleware | 暂停执行，等待人工审批后再发起工具调用。 |
+| [model call limit](https://docs.langchain.com/oss/python/langchain/middleware/built-in#model-call-limit) | ModelCallLimitMiddleware | 限制模型调用次数，避免成本超额。 |
+| [tool call limit](https://docs.langchain.com/oss/python/langchain/middleware/built-in#tool-call-limit) | ToolCallLimitMiddleware | 通过限制调用次数管控工具的执行。 |
+| [pii detection](https://docs.langchain.com/oss/python/langchain/middleware/built-in#pii-detection) | PIIMiddleware | 检测并处理个人身份信息（PII）。 |
+| [to-do list](https://docs.langchain.com/oss/python/langchain/middleware/built-in#to-do-list) | TodoListMiddleware | 为智能体提供任务规划与进度跟踪能力。 |
+| [llm tool selector](https://docs.langchain.com/oss/python/langchain/middleware/built-in#llm-tool-selector) | LLMToolSelectorMiddleware | 在调用主模型前，使用一个大模型筛选出相关工具。 |
+| [model router](https://docs.langchain.com/oss/python/langchain/middleware/built-in#model-router) | ModelRouterMiddleware | 通过决策模型，为每一轮智能体执行选择合适的模型。 |
+| [auto mode](https://docs.langchain.com/oss/python/langchain/middleware/built-in#auto-mode) | AutoModeMiddleware | 使用决策模型，在高风险工具调用执行前拦截它。 |
+| [provider tool search](https://docs.langchain.com/oss/python/langchain/middleware/built-in#provider-tool-search) | ProviderToolSearchMiddleware | 将工具托管在服务商服务端检索，按需加载暴露工具。 |
+| [shell tool](https://docs.langchain.com/oss/python/langchain/middleware/built-in#shell-tool) | ShellToolMiddleware | 向智能体提供持久 Shell 会话，用于执行命令。 |
+| [filesystem middleware](https://docs.langchain.com/oss/python/langchain/middleware/built-in#filesystem-middleware) | FilesystemMiddleware | 为智能体提供文件系统，用来保存上下文与长期记忆。 |
+| [subagent](https://docs.langchain.com/oss/python/langchain/middleware/built-in#subagent) | SubAgentMiddleware | 增加创建子智能体的能力。 |
+| [rubric grading](https://docs.langchain.com/oss/python/langchain/middleware/built-in#rubric-grading) | RubricMiddleware | 采用“大模型作为评审器”打分机制，让智能体自我评估、迭代，直到满足评分标准。 |
+| [file search](https://docs.langchain.com/oss/python/langchain/middleware/built-in#file-search) | FilesystemFileSearchMiddleware | 在文件系统上提供 Glob 匹配与 Grep 文本检索工具。 |
+| [context editing](https://docs.langchain.com/oss/python/langchain/middleware/built-in#context-editing) | ContextEditingMiddleware | 通过裁剪、清除工具调用记录，管理对话上下文。 |
+| [llm tool emulator](https://docs.langchain.com/oss/python/langchain/middleware/built-in#llm-tool-emulator) | LLMToolEmulator | 基于大模型模拟工具执行，用于测试场景。 |
+
+这些中间件可从langchain.agents.middleware中导入:
+```python
+from langchain.agents.middleware import *
+```
+
+
+## 工具错误（tool error）
+
+捕获在工具执行期间引发的异常，并将其转换为模型可以看到并从中恢复的错误ToolMessage，而不是停止Agent运行。
+Tool error对以下情况有用：
+- 让模型使用已更正的参数重试失败的工具调用。
+- 显示受控制的、经过清理的错误消息，而不是原始的异常详细信息。
+- 防止意外的工具异常使Agent崩溃。
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## tool retry
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## model retry
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## model fallback
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## model refusal
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## summarization
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## human-in-the-loop
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## model call limit
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## tool call limit
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## pii detection
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## to-do list
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## llm tool selector
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## model router
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## auto mode
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## provider tool search
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## shell tool
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+
+## filesystem middleware
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+
+## subagent
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+## rubric grading
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+## file search
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+## context editing
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
+## llm tool emulator
+
+代码如下：
+```python
+
+```
+
+
+输出结果：
+
+```
+
+```
+
+
+代码说明：
+- 
+- 
