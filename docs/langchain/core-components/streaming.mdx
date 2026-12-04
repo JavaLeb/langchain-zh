@@ -779,7 +779,12 @@ content: {'model': {'messages': [AIMessage(content="According to the latest weat
 
 ## 常见模式
 
+下面介绍一些常见的流式用法。
 
+### 流式思考/推理token
+
+一些模型在产生最终答案之前进行内部推理（reasoning）。你可以流式传输这些思考/推理（thinking / reasoning）token，
+因为它们是通过过滤“推理”类型的标准内容块生成的。
 
 ```python
 
@@ -790,6 +795,9 @@ content: {'model': {'messages': [AIMessage(content="According to the latest weat
 
 ```
 ```
+
+
+### 流式工具调用
 
 
 

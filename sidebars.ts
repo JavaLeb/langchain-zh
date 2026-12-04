@@ -50,6 +50,13 @@ const sidebars: SidebarsConfig = {
         'langchain/middleware/custom_middleware',
       ],
     },
+        {
+      type: 'category',
+      label: '高级用法',
+      collapsible: true, // 设为 true 可折叠
+      items: ['langchain/advanced-usage/multi-agent', 
+        ],
+    },
   ],
 
     langGraphSidebar: [

@@ -49,23 +49,188 @@ Tool error对以下情况有用：
 
 代码如下：
 ```python
+from langchain_core.tools import tool
+from model_identifiers import llama3dot2_3b_identifier
+from langchain.agents import create_agent
+from langchain.agents.middleware import ToolErrorMiddleware, ToolCallRequest
+import asyncio
 
+
+# ---------- 1. 定义工具 ----------
+@tool
+def search_tool(query: str) -> str:
+    """搜索工具：演示 ValueError 会被转成错误消息回传给模型。"""
+
+    if not query.strip():
+        raise ValueError("query不能为空")
+
+    return f"搜索到{query}"
+
+
+@tool
+def database_tool(sql: str) -> str:
+    """数据库工具：演示其他异常会向上抛出并中止本次运行。"""
+
+    if "drop" in sql.lower():
+        raise RuntimeError("禁止执行危险SQL")
+
+    return f"查询结果：{sql}"
+
+
+@tool
+async def api_tool(endpoint: str) -> str:
+    """API 工具（异步）：演示 ConnectionError 的处理。"""
+
+    if endpoint.startswith("http://bad"):
+        raise ConnectionError("无法连接到远端服务")
+
+    return f"API响应：{endpoint}"
+
+
+def on_error(exc: Exception, request: ToolCallRequest) -> str | None:
+    # Surface ValueError to the model so it can correct the input
+    if isinstance(exc, ValueError):
+        return f"`{request.tool_call['name']}` failed: {type(exc).__name__}. 现在搜索字符串“a” and retry."
+    # Let all other exceptions propagate (halts the run)
+    return None
+
+
+# Async-only usage
+async def aon_error(exc: Exception, request: ToolCallRequest) -> str | None:
+    if isinstance(exc, ConnectionError):
+        return f"Tool `{request.tool_call['name']}` encountered a connection error."
+    return None
+
+
+agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[search_tool, database_tool],
+    middleware=[
+        # Place retry inner so exceptions reach ToolErrorMiddleware after retries are exhausted
+        ToolErrorMiddleware(on_error=on_error, tools=["search_tool"])
+    ],
+)
+
+
+# ---------- 5. 运行演示 ----------
+def run_sync_demo():
+    print("=== 同步 Agent：ValueError 被转成消息回传给模型 ===")
+    response = agent.invoke(
+        {"messages": [{"role": "user", "content": "请用 search_tool 搜索一个空字符串"}]}
+    )
+    for msg in response["messages"]:
+        msg.pretty_print()
+
+
+# Async-only: pass aon_error alone (do not pass on_error)
+async_agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[api_tool],
+    middleware=[ToolErrorMiddleware(aon_error=aon_error)],
+)
+
+
+async def run_async_demo():
+    print("=== 异步 Agent：ConnectionError 被 aon_error 捕获 ===")
+    response = await async_agent.ainvoke(
+        {"messages": [{"role": "user", "content": "调用 api_tool 访问 http://bad.example"}]}
+    )
+    for msg in response["messages"]:
+        msg.pretty_print()
+
+
+if __name__ == "__main__":
+    run_sync_demo()
+    asyncio.run(run_async_demo())
 ```
 
 
 输出结果：
 
 ```
+=== 同步 Agent：ValueError 被转成消息回传给模型 ===
+================================ Human Message =================================
 
+请用 search_tool 搜索一个空字符串
+================================== Ai Message ==================================
+Tool Calls:
+  search_tool (33da4556-0409-4c22-b993-ff5dffbe4700)
+ Call ID: 33da4556-0409-4c22-b993-ff5dffbe4700
+  Args:
+    query:
+================================= Tool Message =================================
+Name: search_tool
+
+`search_tool` failed: ValueError. 现在搜索字符串“a” and retry.
+================================== Ai Message ==================================
+Tool Calls:
+  search_tool (45daf273-95f3-4633-b806-db4e42b043b7)
+ Call ID: 45daf273-95f3-4633-b806-db4e42b043b7
+  Args:
+    query: a
+================================= Tool Message =================================
+Name: search_tool
+
+搜索到a
+================================== Ai Message ==================================
+
+"Searching for 'a'..."
+
+
+结果:
+
+{
+  "answer": "a",
+  "additional_info": "The string 'a' was found."
+}
+
+答案：a
+=== 异步 Agent：ConnectionError 被 aon_error 捕获 ===
+================================ Human Message =================================
+
+调用 api_tool 访问 http://bad.example
+================================== Ai Message ==================================
+Tool Calls:
+  api_tool (80cecc62-38f8-49ae-aec3-a3a8716d0439)
+ Call ID: 80cecc62-38f8-49ae-aec3-a3a8716d0439
+  Args:
+    endpoint: http://bad.example
+================================= Tool Message =================================
+Name: api_tool
+
+Tool `api_tool` encountered a connection error.
+================================== Ai Message ==================================
+
+Unfortunately, the connection to `http://bad.example` failed. This could be due to a variety of reasons such as a non-existent website, firewall issues, or a temporary network problem. 
+
+Try again or check the website's status to see if it's available.
 ```
 
 
 代码说明：
-- 
-- 
+- 代码中定义了三个工具函数search_tool、database_tool和api_tool，其中api_tool是异步的：
+  - search_tool：如果搜索字符串query为空字符串，工具函数抛出ValueError。
+  - database_tool：如果传入的sql中包含drop字符串，抛出RuntimeErorr。
+  - api_tool：如果传入的endpoint以`http://bad`开始，抛出ConnectionError。
+- 代码中定义了Error处理函数on_error和aon_error（异步）。
+  - on_error：如果异常是ValueError，则调整搜索字符串，例如搜索字符串“a”。
+  - aon_error：如果异常是ConnectionError，则返回工具遇到连接错误的信息。
+- 代码中定义了agent：
+  - 指定了可调用的工具列表tools为search_tool和database_tool，
+  - 定义了工具错误中间件ToolErrorMiddleware，错误处理on_error，以及错误处理的工具范围tools为search_tool，也就是当
+  search_tool出现错误时进行错误，而database_tool出现错误时不处理。
+- 代码中定义了异步的async_agent：
+  - 指定了错误处理函数aon_error。
+  - 并未指定错误处理的工具范围tools，因此处理所有工具的错误。
+- 定义了run_sync_demo和异步的run_async_demo来invoke，以及打印Agent返回消息。
 
 
-## tool retry
+## 工具重试（tool retry）
+
+自动重试失败的工具调用与可配置的指数回退。工具重试在以下情况下很有用：
+- 处理外部API调用中的瞬态故障。
+- 提高依赖网络的工具的可靠性。
+- 构建灵活的Agent，优雅地处理临时错误。
 
 代码如下：
 ```python
