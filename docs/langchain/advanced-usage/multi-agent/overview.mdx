@@ -1,0 +1,280 @@
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+
+# 概览（Overview）
+
+多智能体系统（Multi-agent systems）协调专门的组件来处理复杂的工作流程。
+然而，并不是每个复杂的任务都需要这种方法——使用正确的（有时是动态的）工具（tool）和提示词（prompt）
+的单个智能体通常可以获得类似的结果。
+
+为什么要用多智能体（multi-agent）？开发者提出需要 “多智能体” 方案时，通常是想要实现下面一项或多项能力：
+
+- **上下文管理**：提供专业知识，同时避免撑爆模型的上下文窗口。如果上下文容量无限、延迟为零，
+完全可以把所有知识塞进同一个提示词里 —— 但现实并非如此，因此需要一套模式，有选择地调出相关信息。
+- **分布式开发**：支持不同团队独立开发、维护各项能力，再把它们组合成一个边界清晰的大型系统。
+- **并行执行**：为子任务创建专属工作智能体，并发运行，提升处理速度。
+
+当单个智能体挂载的工具过多、无法合理选择调用工具；或是任务需要依托大量上下文的专业知识（超长提示词、领域专属工具）；
+又或是需要设置顺序约束、满足特定条件后才能启用后续能力时，多智能体模式就会体现出很高的价值。
+
+多智能体设计的核心是上下文工程——决定每个智能体看到什么信息。系统的质量取决于确保每个Agent都能访问其任务所需的正确数据。
+
+##  多智能体模式
+
+以下是构建多智能体系统的主要模式，每个模式适用于不同的用例：
+
+| 模式 | 工作原理 |
+|------|--------|
+| [Subagents（子智能体）](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) | 主Agent将子Agent作为工具进行协调。所有路由都经过主Agent，由主Agent决定何时以及如何调用各个子Agent。 |
+| [Handoffs（切换）](https://docs.langchain.com/oss/python/langchain/multi-agent/handoffs) | 行为根据状态动态变化。工具调用会更新状态变量，以此触发路由或配置变更，实现Agent切换，或是调整当前Agent的工具与提示词。 |
+| [Skills（技能）](https://docs.langchain.com/oss/python/langchain/multi-agent/skills) | 按需加载专用提示词与领域知识。始终由单个代理掌控流程，并在需要时从各个技能中载入上下文。 |
+| [Router（路由器）](https://docs.langchain.com/oss/python/langchain/multi-agent/router) | 通过路由步骤对输入做分类，将请求转发至一个或多个专用Agent，最后把各Agent输出结果整合为统一回复。 |
+| [Custom workflow（自定义工作流）](https://docs.langchain.com/oss/python/langchain/multi-agent/custom-workflow) | 使用 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) 搭建定制化执行流程，可以混合确定性逻辑与Agent行为，还能够把其他模式作为节点嵌入到你的工作流中。 |
+
+
+
+使用下表根据业务需求选择合适的多Agent模式：
+
+| 模式 | 分布式开发 | 并行处理 | 多轮串行调用 | 直接与用户交互 |
+|---|:---:|:---:|:---:|:---:|
+| [Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐ |
+| [Handoffs](https://docs.langchain.com/oss/python/langchain/multi-agent/handoffs) | - | - | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ |
+| [Skills](https://docs.langchain.com/oss/python/langchain/multi-agent/skills) | ⭐⭐⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ |
+| [Router](https://docs.langchain.com/oss/python/langchain/multi-agent/router) | ⭐⭐⭐ | ⭐⭐⭐⭐⭐ | - | ⭐⭐⭐ |
+
+**字段说明：**
+- **分布式开发（Distributed development）**：是否支持不同团队独立维护各组件。
+- **并行处理（Parallelization）**：是否可以让多个Agent同时运行。
+- **多轮串行调用（Multi‑hop）**：该模式是否支持串行依次调用多个子Agent。
+- **直接与用户交互（Direct user interaction）**：子Agent（subagents）是否能够直接和用户对话。
+
+从表格中能看出Skills的综合能力更均衡一些。
+
+可以组合使用这些模式！例如，subagents架构中调用的工具，可以进一步调用自定义工作流或者路由代理。
+subagents甚至可以借助skills模式按需加载上下文，组合方式非常灵活。
+
+下面用图来可视化这些模式：
+<Tabs>
+  <TabItem value="Subagents" label="Subagents" default>
+ 主Agent将subagents作为工具进行调度协调。所有路由都要经过主Agent。如图：
+    ![Subagents Visual Overview](/img/multi-agent/subagents-visual-overview.png)
+  图中展示了，一个主Agent和四个子Agent，用户请求发给主Agent，然后主Agent和子Agent交互，
+从子Agent接收回复。最终主Agent给出最终Response。
+  </TabItem>
+  <TabItem value="Handoffs" label="Handoffs">
+  Agent通过工具调用相互传递控制权。每个Agent可以转交给其他Agent，也可以直接响应用户。如图：
+
+![Handoffs Visual Overview](/img/multi-agent/handoffs-visual-overview.png)
+图中Agent A接收用户请求，可以将请求发给其它Agent，也可以直接回复。
+  </TabItem>
+  <TabItem value="Skills" label="Skills">
+单个Agent按需加载专门的提示和知识，同时保持控制。如图：
+
+![Skills Visual Overview](/img/multi-agent/skills-visual-overview.png)
+
+图中Agent接收用户请求，并使用Skill A、Skill B和Skill C，最终给用户返回Response。
+  </TabItem>
+  <TabItem value="Router" label="Router">
+路由步骤对输入进行分类，并将其定向到专门的Agent。结果是综合的。如图：
+
+![Router Visual Overview](/img/multi-agent/router-visual-overview.png)
+
+图中Router接收用户请求，根据Agent能力，将用户请求转给对应Agent，最终synthesize合并这些Agent能力，给到最终的Response。
+  </TabItem>
+</Tabs>
+
+
+## 性能对比
+
+不同模式具备不同的性能特征。理解这些取舍权衡，有助于根据延迟与成本要求，选出最合适的模式。
+
+**关键指标：**
+- **模型调用次数（Model calls）**：大模型 LLM 的调用总次数。调用次数越多，延迟越高（串行场景尤为明显），
+单次请求的 API 开销也越高。
+- **处理 Token 数（Tokens processed）**：所有调用中消耗的总上下文用量。Token 越多，处理成本越高，
+同时更容易触发上下文窗口上限。
+
+
+### 单次请求（One‑shot request）
+
+例如：
+```
+用户：“买咖啡”
+```
+由专门的咖啡Agent或Skill去调用 `buy_coffee` 工具完成任务。
+
+| 模式 | 模型调用次数 | 是否适合该场景 |
+|---|---|---|
+| [Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) | 4 | 调用次数最多|
+| [Handoffs](https://docs.langchain.com/oss/python/langchain/multi-agent/handoffs) | 3 | ✅ |
+| [Skills](https://docs.langchain.com/oss/python/langchain/multi-agent/skills) | 3 | ✅ |
+| [Router](https://docs.langchain.com/oss/python/langchain/multi-agent/router) | 3 | ✅ |
+
+如图：
+<Tabs>
+  <TabItem value="Subagents" label="Subagents" default>
+    ![Subagents One Shot](/img/multi-agent/subagents-one-shot.png)
+
+    - Call 1：Main Agent调用1次大模型。
+    - Call 2：Coffee Subagent调用1次大模型。
+    - Call 3：Coffee Subagent调用1次大模型。
+    - Call 4：Main Agent调用1次大模型。
+  </TabItem>
+  <TabItem value="Handoffs" label="Handoffs">
+![Handoffs One Shot](/img/multi-agent/handoffs-one-shot.png)
+
+    - Call 1：Main Agent调用1次大模型。
+    - Call 2：Coffee Subagent调用1次大模型。
+    - Call 3：Coffee Subagent调用1次大模型。
+  </TabItem>
+  <TabItem value="Skills" label="Skills">
+![Skills One Shot](/img/multi-agent/skills-one-shot.png)
+
+    - Call 1：Agent调用1次大模型。
+    - Call 2：Agent调用1次大模型。
+    - Call 3：Agent调用1次大模型。
+
+  </TabItem>
+  <TabItem value="Router" label="Router">
+![Router One Shot](/img/multi-agent/router-one-shot.png)
+
+    - Call 1：Router LLM调用1次大模型。
+    - Call 2：Coffee Subagent调用1次大模型。
+    - Call 3：Coffee Subagent调用1次大模型。
+  </TabItem>
+</Tabs>
+
+关键洞察：Handoffs，Skills，和Router是最有效的单一任务（每个模式3次call）。
+Subagents增加了一个额外的调用，因为结果将通过主Agent返回—这种开销提供了集中控制。
+
+
+### 重复请求（Repeat request）
+
+用户在相同的会话中重复相同的请求，例如：
+```
+第一轮：“买咖啡”，第二轮：“买咖啡”。
+```
+
+| 模式 | 第2轮调用次数 | 两轮调用总次数 | 最适用场景 |
+|------|-------------|--------------|----------|
+| [Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) | 4 | 8 | |
+| [Handoffs](https://docs.langchain.com/oss/python/langchain/multi-agent/handoffs) | 2 | 5 | ✅ |
+| [Skills](https://docs.langchain.com/oss/python/langchain/multi-agent/skills) | 2 | 5 | ✅ |
+| [Router](https://docs.langchain.com/oss/python/langchain/multi-agent/router) | 3 | 6 | |
+
+
+<Tabs>
+  <TabItem value="Subagents" label="Subagents" default>
+   ```
+    再次 4 次调用 → 合计 8 次
+- Subagents在设计上是无状态的，每一次调用都遵循相同流程。
+- 主Agent会维护对话上下文，但各个子Agent每次启动时都是全新上下文。
+- 该特性可以实现良好的上下文隔离，但代价是完整流程会重复执行。
+```
+  </TabItem>
+  <TabItem value="Handoffs" label="Handoffs">
+```
+2 次调用 → 合计 5 次
+- 咖啡Agent在第 1 轮后仍然保持活跃（状态持续保留）。
+- 无需进行Agent切换 —— Agent直接调用 `buy_coffee` 工具（第1次调用）。
+- Agent回复用户（第2次调用）。
+- 通过跳过Agent切换步骤，节省了 1 次模型调用。
+```
+  </TabItem>
+  <TabItem value="Skills" label="Skills">
+  ```
+2 次调用 → 合计 5 次
+- skill上下文已经加载到对话历史中。
+- 无需重新加载 —— Agent直接调用 `buy_coffee` 工具（第1次调用）。
+- Agent回复用户（第2次调用）。
+
+通过复用已加载的技能，节省了 1 次模型调用
+```
+  </TabItem>
+  <TabItem value="Router" label="Router">
+```
+再次 3 次调用 → 合计 6 次
+路由器（Router）是无状态的，每一次请求都需要一次 LLM 路由调用
+
+第2轮：路由LLM调用（1）→ 咖啡Agent调用 buy_coffee（2）→ 咖啡Agent回复（3）
+
+可以将其封装为有状态代理内的工具，以此实现优化。
+```
+  </TabItem>
+</Tabs>
+
+
+关键洞察：
+- 有状态模式（Handoffs, Skills）在重复请求中节省了40-50%的调用。
+- 无状态模式（Subagents，Router）保持每个请求的一致成本——这种无状态设计提供了强大的上下文隔离，但代价是重复的模型调用。
+
+### 多领域（Multi-domain）
+
+场景：
+```
+用户：“比较Python， JavaScript和Rust的web开发”
+```
+
+| 模式 | 模型调用次数 | 总 Token 消耗 | 最佳适配 |
+|---|---|---|---|
+| [Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) | 5 | ~9K | ✅ |
+| [Handoffs](https://docs.langchain.com/oss/python/langchain/multi-agent/handoffs) | 7+ | ~14K+ | |
+| [Skills](https://docs.langchain.com/oss/python/langchain/multi-agent/skills) | 3 | ~15K | |
+| [Router](https://docs.langchain.com/oss/python/langchain/multi-agent/router) | 5 | ~9K | ✅ |
+
+每种语言Agent/Skill包含约2000个文档token。所有模式都可以进行并行工具调用。
+
+如图：
+<Tabs>
+  <TabItem value="Subagents" label="Subagents" default>
+    ![Subagents Multi‑domain](/img/multi-agent/subagents-multi-domain.png)
+
+每个subagent仅与相关上下文单独工作。总共：9K tokens。
+  </TabItem>
+  <TabItem value="Handoffs" label="Handoffs">
+![Handoffs Multi‑domain](/img/multi-agent/handoffs-multi-domain.png)
+
+切换是顺序执行的——不能同时研究所有三种语言。不断增长的对话记录增加了开销。总共：~14K+ tokens。
+  </TabItem>
+  <TabItem value="Skills" label="Skills">
+![Skills Multi‑domain](/img/multi-agent/skills-multi-domain.png)
+
+加载后，每个后续调用处理技能文档的所有6K tokens。由于上下文隔离，Subagents处理的tokens总数减少了67%。
+总共：15K tokens。
+  </TabItem>
+  <TabItem value="Router" label="Router">
+![Router Multi‑domain](/img/multi-agent/router-multi-domain.png)
+
+路由器使用LLM进行路由，然后并行调用代理。类似于子代理，但具有显式路由步骤。总共：9K tokens。
+  </TabItem>
+</Tabs>
+
+
+**关键洞察**：针对多领域任务，支持并行执行的模式（Subagents、Router）效率最高。
+Skills调用次数更少，但上下文不断累积，导致 Token 开销很高。
+Handoffs在该场景下效率偏低：它只能串行执行，无法并行调用工具同时查询多个领域。
+
+
+
+## 总结
+
+
+如下是四种多智能体模式在三类场景下的对比：
+
+| 模式 | 单次请求(One‑shot) | 重复请求(Repeat request) | 多领域(Multi‑domain) |
+|---|---|---|---|
+| [Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) | 4 次调用 | 8 次调用（4+4） | 5 次调用，9K tokens |
+| [Handoffs](https://docs.langchain.com/oss/python/langchain/multi-agent/handoffs) | 3 次调用 | 5 次调用（3+2） | 7+ 次调用，14K+ tokens |
+| [Skills](https://docs.langchain.com/oss/python/langchain/multi-agent/skills) | 3 次调用 | 5 次调用（3+2） | 3 次调用，15K tokens |
+| [Router](https://docs.langchain.com/oss/python/langchain/multi-agent/router) | 3 次调用 | 6 次调用（3+3） | 5 次调用，9K tokens |
+
+模式选型参考
+
+| 优化目标 | [Subagents（子代理）](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) | [Handoffs（代理移交）](https://docs.langchain.com/oss/python/langchain/multi-agent/handoffs) | [Skills（技能）](https://docs.langchain.com/oss/python/langchain/multi-agent/skills) | [Router（路由）](https://docs.langchain.com/oss/python/langchain/multi-agent/router) |
+|---|---|---|---|---|
+| 单次请求场景 | | ✅ | ✅ | ✅ |
+| 重复请求场景 | | ✅ | ✅ | |
+| 并行执行能力 | ✅ | | | ✅ |
+| 大上下文领域场景 | ✅ | | | ✅ |
+| 简单聚焦型任务 | | | ✅ | |

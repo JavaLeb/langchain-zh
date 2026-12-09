@@ -54,7 +54,14 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: '高级用法',
       collapsible: true, // 设为 true 可折叠
-      items: ['langchain/advanced-usage/multi-agent', 
+      items: [
+        {type:'category',
+          label:'多智能体（Multi-agent）',
+          items:[
+            'langchain/advanced-usage/multi-agent/overview',
+            'langchain/advanced-usage/multi-agent/skills',
+           ]
+        },
         ],
     },
   ],
