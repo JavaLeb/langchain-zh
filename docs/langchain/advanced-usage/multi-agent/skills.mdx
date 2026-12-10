@@ -68,8 +68,9 @@ agent = create_agent(
 
 ## SQL助手
 
-本节介绍如何使用**渐进式开放**这一上下文管理技术来实现技能（基于提示词的专用指令集）：智能体按需加载信息，
-而非一次性预先加载全部内容。智能体通过工具调用加载技能，而不是动态修改系统提示词，只会发现并加载当前任务所需的技能。
+本节介绍如何使用**渐进式开放**（progressive disclosure）这一上下文管理技术来实现技能（基于提示词的专用指令集）：
+智能体按需加载信息，而非一次性预先加载全部内容。智能体通过工具调用加载技能，而不是动态修改系统提示词，
+只会发现并加载当前任务所需的技能。
 
 **使用场景**：设想你要开发一个智能体，用于在大型企业内跨多条业务线辅助编写 SQL 查询语句。企业可能为每条业务线单独设置数据存储，
 或是使用一个包含数千张表的单体数据库。无论哪种情况，预先加载全部表结构都会超出上下文窗口的承载上限。渐进式开放可以解决这个问题：
@@ -127,25 +128,856 @@ pip install langchain
 pip install -U "langchain[ollama]"
 ```
 
+这里使用Ollama提供方提供的大模型。
 
 #### 选择模型
 
-从LangChain的集成套件中选择一个聊天模型，这里选择Ollama提供方的Qwen2.5:7b模型。
-
+从LangChain的集成套件中选择一个聊天模型，这里选择Ollama提供方提供的大模型，例如：Qwen2.5:7b。
 
 
 ### 定义Skill
 
+首先，定义技能的结构。每个技能都有一个名称，一个简短的描述（在系统提示词中显示）和完整的内容（按需加载）。
+
+```python
+from typing import TypedDict
+
+
+class Skill(TypedDict):
+    """A skill that can be progressively disclosed to the agent."""
+    name: str  # Unique identifier for the skill
+    description: str  # 1-2 sentence description to show in system prompt
+    content: str  # Full skill content with detailed instructions
+```
+
+代码说明：
+- 这里使用了**`TypedDict` 类型定义类Skill，声明了三个key：
+  - 名称（name）：字符串类型，skill的唯一标识。
+  - 描述（description）：字符串类型，在系统提示词中展示的1-2句关于Skill的描述。
+  - 内容（content）：字符串类型，完整的Skill内容。
+
+
+下面来看一个具体的Skill：
+```python
+SKILLS: list[Skill] = [
+    {
+        "name": "sales_analytics",
+        "description": "Database schema and business logic for sales data analysis including customers, "
+                       "orders, and revenue.",
+        "content": """# Sales Analytics Schema
+
+## Tables
+
+### customers
+- customer_id (PRIMARY KEY)
+- name
+- email
+- signup_date
+- status (active/inactive)
+- customer_tier (bronze/silver/gold/platinum)
+
+### orders
+- order_id (PRIMARY KEY)
+- customer_id (FOREIGN KEY -> customers)
+- order_date
+- status (pending/completed/cancelled/refunded)
+- total_amount
+- sales_region (north/south/east/west)
+
+### order_items
+- item_id (PRIMARY KEY)
+- order_id (FOREIGN KEY -> orders)
+- product_id
+- quantity
+- unit_price
+- discount_percent
+
+## Business Logic
+
+**Active customers**: status = 'active' AND signup_date <= CURRENT_DATE - INTERVAL '90 days'
+
+**Revenue calculation**: Only count orders with status = 'completed'. Use total_amount from orders table, which already accounts for discounts.
+
+**Customer lifetime value (CLV)**: Sum of all completed order amounts for a customer.
+
+**High-value orders**: Orders with total_amount > 1000
+
+## Example Query
+
+-- Get top 10 customers by revenue in the last quarter
+SELECT
+    c.customer_id,
+    c.name,
+    c.customer_tier,
+    SUM(o.total_amount) as total_revenue
+FROM customers c
+JOIN orders o ON c.customer_id = o.customer_id
+WHERE o.status = 'completed'
+  AND o.order_date >= CURRENT_DATE - INTERVAL '3 months'
+GROUP BY c.customer_id, c.name, c.customer_tier
+ORDER BY total_revenue DESC
+LIMIT 10;
+""",
+    },
+    {
+        "name": "inventory_management",
+        "description": "Database schema and business logic for inventory tracking including products, warehouses, and stock levels.",
+        "content": """# Inventory Management Schema
+
+## Tables
+
+### products
+- product_id (PRIMARY KEY)
+- product_name
+- sku
+- category
+- unit_cost
+- reorder_point (minimum stock level before reordering)
+- discontinued (boolean)
+
+### warehouses
+- warehouse_id (PRIMARY KEY)
+- warehouse_name
+- location
+- capacity
+
+### inventory
+- inventory_id (PRIMARY KEY)
+- product_id (FOREIGN KEY -> products)
+- warehouse_id (FOREIGN KEY -> warehouses)
+- quantity_on_hand
+- last_updated
+
+### stock_movements
+- movement_id (PRIMARY KEY)
+- product_id (FOREIGN KEY -> products)
+- warehouse_id (FOREIGN KEY -> warehouses)
+- movement_type (inbound/outbound/transfer/adjustment)
+- quantity (positive for inbound, negative for outbound)
+- movement_date
+- reference_number
+
+## Business Logic
+
+**Available stock**: quantity_on_hand from inventory table where quantity_on_hand > 0
+
+**Products needing reorder**: Products where total quantity_on_hand across all warehouses is less than or equal to the product's reorder_point
+
+**Active products only**: Exclude products where discontinued = true unless specifically analyzing discontinued items
+
+**Stock valuation**: quantity_on_hand * unit_cost for each product
+
+## Example Query
+
+-- Find products below reorder point across all warehouses
+SELECT
+    p.product_id,
+    p.product_name,
+    p.reorder_point,
+    SUM(i.quantity_on_hand) as total_stock,
+    p.unit_cost,
+    (p.reorder_point - SUM(i.quantity_on_hand)) as units_to_reorder
+FROM products p
+JOIN inventory i ON p.product_id = i.product_id
+WHERE p.discontinued = false
+GROUP BY p.product_id, p.product_name, p.reorder_point, p.unit_cost
+HAVING SUM(i.quantity_on_hand) <= p.reorder_point
+ORDER BY units_to_reorder DESC;
+""",
+    },
+]
+```
+
+代码说明：
+- 代码中定义了一个具体的SkillS，它是一个Skill类型的列表，里面定义了两个Skill。
+  - 销售分析Skill：
+    - name为sales_analytics：Skill，
+    - description：包括客户customers、订单orders和收益revenue在内的销售数据分析数据库模式和业务逻辑。
+订单和收入。
+    - content：使用markdown语言，列出了销售分析的数据库表Schema、商业逻辑和查询例子。
+  - 库存管理Skill：
+    - name：inventory_management，
+    - description：用于库存跟踪的数据库模式和业务逻辑，包括产品products、仓库warehouses和库存水平stock levels。
+    - content：使用markdown语言，列出了库存管理的数据库表Schema、商业逻辑和查询例子。
+  
 
 ### 创建Skill加载工具
 
+创建一个按需加载完整技能内容的工具：
+
+```python
+from langchain.tools import tool
+
+
+@tool
+def load_skill(skill_name: str) -> str:
+    """Load the full content of a skill into the agent's context.
+
+    Use this when you need detailed information about how to handle a specific
+    type of request. This will provide you with comprehensive instructions,
+    policies, and guidelines for the skill area.
+
+    Args:
+        skill_name: The name of the skill to load (e.g., "expense_reporting", "travel_booking")
+    """
+    # Find and return the requested skill
+    for skill in SKILLS:
+        if skill["name"] == skill_name:
+            return f"Loaded skill: {skill_name}\n\n{skill['content']}"
+
+    # Skill not found
+    available = ", ".join(s["name"] for s in SKILLS)
+    return f"Skill '{skill_name}' not found. Available skills: {available}"
+```
+
+代码说明：
+- load_skill工具以字符串形式返回完整的技能名车和技能内容，该字符串作为ToolMessage成为会话的一部分。
+
+
 ### 构建Skill中间件
+
+创建自定义中间件，将技能描述注入系统提示词中。这个中间件使得无需预先加载全部内容就可以发现技能。
+
+```python
+from langchain.agents.middleware import ModelRequest, ModelResponse, AgentMiddleware
+from langchain.messages import SystemMessage
+from typing import Callable
+
+
+class SkillMiddleware(AgentMiddleware):
+    """Middleware that injects skill descriptions into the system prompt."""
+
+    # Register the load_skill tool as a class variable
+    tools = [load_skill]
+
+    def __init__(self):
+        """Initialize and generate the skills prompt from SKILLS."""
+        # Build skills prompt from the SKILLS list
+        skills_list = []
+        for skill in SKILLS:
+            skills_list.append(
+                f"- **{skill['name']}**: {skill['description']}"
+            )
+        self.skills_prompt = "\n".join(skills_list)
+
+    def wrap_model_call(
+            self,
+            request: ModelRequest,
+            handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelResponse:
+        """Sync: Inject skill descriptions into system prompt."""
+        # Build the skills addendum
+        skills_addendum = (
+            f"\n\n## Available Skills\n\n{self.skills_prompt}\n\n"
+            "Use the load_skill tool when you need detailed information "
+            "about handling a specific type of request."
+        )
+
+        # Append to system message content blocks
+        new_content = list(request.system_message.content_blocks) + [
+            {"type": "text", "text": skills_addendum}
+        ]
+        new_system_message = SystemMessage(content=new_content)
+        modified_request = request.override(system_message=new_system_message)
+        return handler(modified_request)
+```
+
+代码说明：
+- 这是一个 **LangChain Agent 中间件（AgentMiddleware）**：`SkillMiddleware`，作用是**在每次调用大模型之前，
+自动把所有技能的简短描述追加到系统提示词里**，同时告诉 Agent：想要某个技能的完整细则时，调用 `load_skill` 工具去加载详情。
+自定义Skill中间件SkillMiddleware通过继承AgentMiddleware实现。
+- 定义了类变量tools，将load_skill注册为工具。
+- 在__init__方法中初始化了skills_prompt，格式：`- **Skill名称**: Skill描述`，例如：
+
+```
+- **sales_analytics**: Database schema and business logic for sales data analysis including customers, orders, and revenue.
+- **inventory_management**: Database schema and business logic for inventory tracking including products, warehouses, and stock levels.
+```
+- wrap_model_call方法模型调用前更新系统提示，将所有技能的简短描述追加到系统提示词里，再根据需要加载某个技能的完整内容。
+
 
 ### 创建支持Skill的Agent
 
-### 测试渐进式开放
+现在用技能中间件和状态持久化的检查器创建Agent：
 
-### 高级：添加带有自定义状态的约束
+```python
+from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
+from langchain.chat_models import init_chat_model
+from model_identifiers import llama3dot2_3b_identifier
+
+model = init_chat_model(
+    model=llama3dot2_3b_identifier
+)
+
+# Create the agent with skill support
+agent = create_agent(
+    model,
+    system_prompt=(
+        "You are a SQL query assistant that helps users "
+        "write queries against business databases."
+    ),
+    middleware=[SkillMiddleware()],
+    checkpointer=InMemorySaver(),
+)
+```
+
+代码说明：
+- 这里使用了Ollama平台的llama3.2:3b大模型。
+- create_agent在创建Agent时，指定了初始的系统提示词，中间件和检查器。
+
+Agent现在可以在其系统提示词中访问技能描述，并且可以在需要时调用load_skill来检索完整的技能内容。
+检查器维护会话的历史记录。
+
+
+
+### 测试
+
+用一个需要特定技能知识的问题测试Agent：
+
+```python
+from langchain_core.utils.uuid import uuid7
+
+# Configuration for this conversation thread
+thread_id = str(uuid7())
+config = {"configurable": {"thread_id": thread_id}}
+
+# Ask for a SQL query
+result = agent.invoke(
+    input={
+        "messages": [{
+            "role": "user",
+            "content": "Write a SQL query to find all customers who made orders over $1000 in the last month"
+        }]
+    }, config=config
+)
+
+# Print the conversation
+for message in result["messages"]:
+    if hasattr(message, 'pretty_print'):
+        message.pretty_print()
+    else:
+        print(f"{message.type}: {message.content}")
+```
+
+输出结果：
+````
+================================ Human Message =================================
+
+Write a SQL query to find all customers who made orders over $1000 in the last month
+================================== Ai Message ==================================
+Tool Calls:
+  load_skill (2a9c7283-0b1b-45f2-91cd-7eee7cb7a8a8)
+ Call ID: 2a9c7283-0b1b-45f2-91cd-7eee7cb7a8a8
+  Args:
+    skill_name: sales_analytics
+================================= Tool Message =================================
+Name: load_skill
+
+Loaded skill: sales_analytics
+
+# Sales Analytics Schema
+
+## Tables
+
+### customers
+- customer_id (PRIMARY KEY)
+- name
+- email
+- signup_date
+- status (active/inactive)
+- customer_tier (bronze/silver/gold/platinum)
+
+### orders
+- order_id (PRIMARY KEY)
+- customer_id (FOREIGN KEY -> customers)
+- order_date
+- status (pending/completed/cancelled/refunded)
+- total_amount
+- sales_region (north/south/east/west)
+
+### order_items
+- item_id (PRIMARY KEY)
+- order_id (FOREIGN KEY -> orders)
+- product_id
+- quantity
+- unit_price
+- discount_percent
+
+## Business Logic
+
+**Active customers**: status = 'active' AND signup_date <= CURRENT_DATE - INTERVAL '90 days'
+
+**Revenue calculation**: Only count orders with status = 'completed'. Use total_amount from orders table, which already accounts for discounts.
+
+**Customer lifetime value (CLV)**: Sum of all completed order amounts for a customer.
+
+**High-value orders**: Orders with total_amount > 1000
+
+## Example Query
+
+-- Get top 10 customers by revenue in the last quarter
+SELECT
+    c.customer_id,
+    c.name,
+    c.customer_tier,
+    SUM(o.total_amount) as total_revenue
+FROM customers c
+JOIN orders o ON c.customer_id = o.customer_id
+WHERE o.status = 'completed'
+  AND o.order_date >= CURRENT_DATE - INTERVAL '3 months'
+GROUP BY c.customer_id, c.name, c.customer_tier
+ORDER BY total_revenue DESC
+LIMIT 10;
+
+================================== Ai Message ==================================
+
+To find all customers who made orders over $1000 in the last month, we can use the following SQL query:
+
+```sql
+SELECT
+    c.customer_id,
+    c.name,
+    c.customer_tier,
+    COUNT(DISTINCT o.order_id) as num_orders,
+    SUM(o.total_amount) as total_order_amount
+FROM customers c
+JOIN orders o ON c.customer_id = o.customer_id
+WHERE o.status = 'completed'
+  AND o.order_date >= CURRENT_DATE - INTERVAL '1 month'
+  AND o.total_amount > 1000
+GROUP BY c.customer_id, c.name, c.customer_tier
+ORDER BY total_order_amount DESC;
+```
+
+This query joins the `customers` and `orders` tables on the `customer_id` column. It then filters the results to only include completed orders from the last month with a total amount over $1000. The `COUNT(DISTINCT o.order_id)` function counts the number of unique orders for each customer, and the `SUM(o.total_amount)` function calculates the total amount of orders for each customer. The results are ordered by the total order amount in descending order.
+````
+
+Agent在其系统提示词中看到轻量级技能描述，识别出需要销售数据库知识的问题，调用load_skill（“sales_analytics”）来获得完整的模式和业务逻辑，
+然后使用该信息按照数据库约定编写正确的查询。
+
+
 
 ### 完整代码
 
+```python
+from typing import TypedDict
+
+
+class Skill(TypedDict):
+    """A skill that can be progressively disclosed to the agent."""
+    name: str  # Unique identifier for the skill
+    description: str  # 1-2 sentence description to show in system prompt
+    content: str  # Full skill content with detailed instructions
+
+
+SKILLS: list[Skill] = [
+    {
+        "name": "sales_analytics",
+        "description": "Database schema and business logic for sales data analysis including customers, "
+                       "orders, and revenue.",
+        "content": """# Sales Analytics Schema
+
+## Tables
+
+### customers
+- customer_id (PRIMARY KEY)
+- name
+- email
+- signup_date
+- status (active/inactive)
+- customer_tier (bronze/silver/gold/platinum)
+
+### orders
+- order_id (PRIMARY KEY)
+- customer_id (FOREIGN KEY -> customers)
+- order_date
+- status (pending/completed/cancelled/refunded)
+- total_amount
+- sales_region (north/south/east/west)
+
+### order_items
+- item_id (PRIMARY KEY)
+- order_id (FOREIGN KEY -> orders)
+- product_id
+- quantity
+- unit_price
+- discount_percent
+
+## Business Logic
+
+**Active customers**: status = 'active' AND signup_date <= CURRENT_DATE - INTERVAL '90 days'
+
+**Revenue calculation**: Only count orders with status = 'completed'. Use total_amount from orders table, which already accounts for discounts.
+
+**Customer lifetime value (CLV)**: Sum of all completed order amounts for a customer.
+
+**High-value orders**: Orders with total_amount > 1000
+
+## Example Query
+
+-- Get top 10 customers by revenue in the last quarter
+SELECT
+    c.customer_id,
+    c.name,
+    c.customer_tier,
+    SUM(o.total_amount) as total_revenue
+FROM customers c
+JOIN orders o ON c.customer_id = o.customer_id
+WHERE o.status = 'completed'
+  AND o.order_date >= CURRENT_DATE - INTERVAL '3 months'
+GROUP BY c.customer_id, c.name, c.customer_tier
+ORDER BY total_revenue DESC
+LIMIT 10;
+""",
+    },
+    {
+        "name": "inventory_management",
+        "description": "Database schema and business logic for inventory tracking including products, warehouses, and stock levels.",
+        "content": """# Inventory Management Schema
+
+## Tables
+
+### products
+- product_id (PRIMARY KEY)
+- product_name
+- sku
+- category
+- unit_cost
+- reorder_point (minimum stock level before reordering)
+- discontinued (boolean)
+
+### warehouses
+- warehouse_id (PRIMARY KEY)
+- warehouse_name
+- location
+- capacity
+
+### inventory
+- inventory_id (PRIMARY KEY)
+- product_id (FOREIGN KEY -> products)
+- warehouse_id (FOREIGN KEY -> warehouses)
+- quantity_on_hand
+- last_updated
+
+### stock_movements
+- movement_id (PRIMARY KEY)
+- product_id (FOREIGN KEY -> products)
+- warehouse_id (FOREIGN KEY -> warehouses)
+- movement_type (inbound/outbound/transfer/adjustment)
+- quantity (positive for inbound, negative for outbound)
+- movement_date
+- reference_number
+
+## Business Logic
+
+**Available stock**: quantity_on_hand from inventory table where quantity_on_hand > 0
+
+**Products needing reorder**: Products where total quantity_on_hand across all warehouses is less than or equal to the product's reorder_point
+
+**Active products only**: Exclude products where discontinued = true unless specifically analyzing discontinued items
+
+**Stock valuation**: quantity_on_hand * unit_cost for each product
+
+## Example Query
+
+-- Find products below reorder point across all warehouses
+SELECT
+    p.product_id,
+    p.product_name,
+    p.reorder_point,
+    SUM(i.quantity_on_hand) as total_stock,
+    p.unit_cost,
+    (p.reorder_point - SUM(i.quantity_on_hand)) as units_to_reorder
+FROM products p
+JOIN inventory i ON p.product_id = i.product_id
+WHERE p.discontinued = false
+GROUP BY p.product_id, p.product_name, p.reorder_point, p.unit_cost
+HAVING SUM(i.quantity_on_hand) <= p.reorder_point
+ORDER BY units_to_reorder DESC;
+""",
+    },
+]
+
+from langchain.tools import tool
+
+
+@tool
+def load_skill(skill_name: str) -> str:
+    """Load the full content of a skill into the agent's context.
+
+    Use this when you need detailed information about how to handle a specific
+    type of request. This will provide you with comprehensive instructions,
+    policies, and guidelines for the skill area.
+
+    Args:
+        skill_name: The name of the skill to load (e.g., "expense_reporting", "travel_booking")
+    """
+    # Find and return the requested skill
+    for skill in SKILLS:
+        if skill["name"] == skill_name:
+            return f"Loaded skill: {skill_name}\n\n{skill['content']}"
+
+    # Skill not found
+    available = ", ".join(s["name"] for s in SKILLS)
+    return f"Skill '{skill_name}' not found. Available skills: {available}"
+
+
+from langchain.agents.middleware import ModelRequest, ModelResponse, AgentMiddleware
+from langchain.messages import SystemMessage
+from typing import Callable
+
+
+class SkillMiddleware(AgentMiddleware):
+    """Middleware that injects skill descriptions into the system prompt."""
+
+    # Register the load_skill tool as a class variable
+    tools = [load_skill]
+
+    def __init__(self):
+        """Initialize and generate the skills prompt from SKILLS."""
+        # Build skills prompt from the SKILLS list
+        skills_list = []
+        for skill in SKILLS:
+            skills_list.append(
+                f"- **{skill['name']}**: {skill['description']}"
+            )
+        self.skills_prompt = "\n".join(skills_list)
+
+    def wrap_model_call(
+            self,
+            request: ModelRequest,
+            handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelResponse:
+        """Sync: Inject skill descriptions into system prompt."""
+        # Build the skills addendum
+        skills_addendum = (
+            f"\n\n## Available Skills\n\n{self.skills_prompt}\n\n"
+            "Use the load_skill tool when you need detailed information "
+            "about handling a specific type of request."
+        )
+
+        # Append to system message content blocks
+        new_content = list(request.system_message.content_blocks) + [
+            {"type": "text", "text": skills_addendum}
+        ]
+        new_system_message = SystemMessage(content=new_content)
+        modified_request = request.override(system_message=new_system_message)
+        return handler(modified_request)
+
+
+from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
+from langchain.chat_models import init_chat_model
+from model_identifiers import llama3dot2_3b_identifier
+
+model = init_chat_model(
+    model=llama3dot2_3b_identifier
+)
+
+# Create the agent with skill support
+agent = create_agent(
+    model,
+    system_prompt=(
+        "You are a SQL query assistant that helps users "
+        "write queries against business databases."
+    ),
+    middleware=[SkillMiddleware()],
+    checkpointer=InMemorySaver(),
+)
+
+from langchain_core.utils.uuid import uuid7
+
+# Configuration for this conversation thread
+thread_id = str(uuid7())
+config = {"configurable": {"thread_id": thread_id}}
+
+# Ask for a SQL query
+result = agent.invoke(
+    input={
+        "messages": [{
+            "role": "user",
+            "content": "Write a SQL query to find all customers who made orders over $1000 in the last month"
+        }]
+    }, config=config
+)
+
+# Print the conversation
+for message in result["messages"]:
+    if hasattr(message, 'pretty_print'):
+        message.pretty_print()
+    else:
+        print(f"{message.type}: {message.content}")
+```
+
+
+### 总结
+
+本教程将技能实现为**内存中的 Python 字典**，通过工具调用加载。不过，实现技能渐进式披露有多种方案：
+
+#### 存储后端
+
+- 内存型（本教程方案）：技能以 Python 数据结构定义，访问速度快，无 IO 开销
+- 文件系统型（Claude Code 采用方案）：技能以目录 + 文件组织，通过 `read_file` 这类文件操作发现与读取
+- 远程存储型：技能存放在 S3、数据库、Notion 或者第三方接口中，按需拉取
+
+#### 技能发现机制
+
+- 系统提示清单：把技能描述放入系统提示词（本教程所用方案）
+- 基于文件：扫描目录自动发现技能（Claude Code 方案）
+- 基于注册中心：调用技能注册服务 / 接口查询可用技能列表
+- 动态查询：通过一次工具调用获取当前可用技能清单
+
+#### 渐进式加载策略
+
+- 单次加载：一次工具调用拉取技能全部内容（本教程方案）
+- 分页加载：技能内容较大时，分多页 / 分块加载
+- 检索式加载：在单个技能文档内检索相关片段（例如对技能文件执行 grep、读取操作）
+- 层级加载：先加载技能概览，再深入读取子章节细节
+
+#### 体量参考
+
+- 小型技能（小于1K token，约 750 词）：可直接放进系统提示词，配合提示缓存，降低成本、提升响应速度
+- 中型技能（1–10K token，约 750–7500 词）：适合按需加载，避免挤占上下文（本教程场景）
+- 大型技能（>10K token，约 7500 词；或超过上下文窗口的 5%–10%）：应当采用分页、检索式加载、层级浏览等渐进披露方案，
+防止占用过多上下文
+
+选型取决于你的业务需求：内存方案速度最优，但更新技能需要重新部署；而文件存储、远程存储方案支持动态管理技能，无需修改代码。
+
+
+渐进式披露本质上属于**上下文工程**技术：由你来管控智能体能够获取哪些信息、以及在什么时机获取。本教程的示例围绕数据库 Schema 的加载展开，但这套原理同样适用于其他各类上下文场景。
+
+#### 结合少样本提示
+
+针对 SQL 查询的业务场景，你可以扩展渐进式披露能力，动态加载和用户问题相匹配的少样本示例。
+
+**实现思路示例：**
+
+1. 用户提问：“找出近 6 个月没有下过订单的客户”
+2. 智能体加载 `sales_analytics` 业务库 Schema（和教程演示一致）
+3. 智能体额外加载 2‑3 条相关的查询示例（通过语义检索或者标签匹配获取）：
+   - 查询非活跃客户的 SQL
+   - 带日期过滤条件的 SQL
+   - 关联客户表与订单表的 SQL
+4. 智能体结合数据库 Schema 知识 + 示例范式，生成最终 SQL 语句。
+
+将**渐进式披露（按需加载 Schema）**与**动态少样本提示（加载相关示例）**相结合，可以构建一套强大的上下文工程模式。该模式能够适配大规模知识库，同时输出高质量、有据可依的结果。
+
+### 高级
+
+#### 定义自定义状态
+```python
+from langchain.agents.middleware import AgentState
+
+class CustomState(AgentState):
+    skills_loaded: NotRequired[list[str]]  # Track which skills have been loaded
+```
+
+#### 修改状态
+```python
+from langgraph.types import Command  
+from langchain.tools import tool, ToolRuntime
+from langchain.messages import ToolMessage  
+
+@tool
+def load_skill(skill_name: str, runtime: ToolRuntime) -> Command:
+    """Load the full content of a skill into the agent's context.
+
+    Use this when you need detailed information about how to handle a specific
+    type of request. This will provide you with comprehensive instructions,
+    policies, and guidelines for the skill area.
+
+    Args:
+        skill_name: The name of the skill to load
+    """
+    # Find and return the requested skill
+    for skill in SKILLS:
+        if skill["name"] == skill_name:
+            skill_content = f"Loaded skill: {skill_name}\n\n{skill['content']}"
+
+            # Update state to track loaded skill
+            return Command(
+                update={
+                    "messages": [
+                        ToolMessage(
+                            content=skill_content,
+                            tool_call_id=runtime.tool_call_id,
+                        )
+                    ],
+                    "skills_loaded": [skill_name],
+                }
+            )
+
+    # Skill not found
+    available = ", ".join(s["name"] for s in SKILLS)
+    return Command(
+        update={
+            "messages": [
+                ToolMessage(
+                    content=f"Skill '{skill_name}' not found. Available skills: {available}",
+                    tool_call_id=runtime.tool_call_id,
+                )
+            ]
+        }
+    )
+```
+
+#### 创建约束工具
+
+```python
+@tool
+def write_sql_query(
+    query: str,
+    vertical: str,
+    runtime: ToolRuntime,
+) -> str:
+    """Write and validate a SQL query for a specific business vertical.
+
+    This tool helps format and validate SQL queries. You must load the
+    appropriate skill first to understand the database schema.
+
+    Args:
+        query: The SQL query to write
+        vertical: The business vertical (sales_analytics or inventory_management)
+    """
+    # Check if the required skill has been loaded
+    skills_loaded = runtime.state.get("skills_loaded", [])
+
+    if vertical not in skills_loaded:
+        return (
+            f"Error: You must load the '{vertical}' skill first "
+            f"to understand the database schema before writing queries. "
+            f"Use load_skill('{vertical}') to load the schema."
+        )
+
+    # Validate and format the query
+    return (
+        f"SQL Query for {vertical}:\n\n"
+        f"```sql\n{query}\n```\n\n"
+        f"✓ Query validated against {vertical} schema\n"
+        f"Ready to execute against the database."
+    )
+```
+
+#### 更新中间件和Agent
+
+```python
+class SkillMiddleware(AgentMiddleware[CustomState]):
+    """Middleware that injects skill descriptions into the system prompt."""
+
+    state_schema = CustomState  
+    tools = [load_skill, write_sql_query]
+
+    # ... rest of the middleware implementation stays the same
+
+
+agent = create_agent(
+    model,
+    system_prompt=(
+        "You are a SQL query assistant that helps users "
+        "write queries against business databases."
+    ),
+    middleware=[SkillMiddleware()],
+    checkpointer=InMemorySaver(),
+)
+```

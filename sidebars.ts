@@ -60,6 +60,7 @@ const sidebars: SidebarsConfig = {
           items:[
             'langchain/advanced-usage/multi-agent/overview',
             'langchain/advanced-usage/multi-agent/skills',
+            'langchain/advanced-usage/multi-agent/router',
            ]
         },
         ],
