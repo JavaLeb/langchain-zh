@@ -1,5 +1,6 @@
 
-
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
 
 # 路由器（Router）
 
@@ -19,7 +20,1009 @@
 
 ### 基本实现
 
+路由器对查询进行分类，并将其定向到适当的Agent。
+- 使用Command进行单Agent路由。
+- 使用Send进行并行到多个Agent。
+
+<Tabs>
+  <TabItem value="Single agent" label="Single agent" default>
+```python
+from langgraph.types import Command
+
+def classify_query(query: str) -> str:
+    """Use LLM to classify query and determine the appropriate agent."""
+    # Classification logic here
+    ...
+
+def route_query(state: State) -> Command:
+    """Route to the appropriate agent based on query classification."""
+    active_agent = classify_query(state["query"])
+
+    # Route to the selected agent
+    return Command(goto=active_agent)
+```
+
+classify_query对查询进行分类，返回图的节点名称字符串。
+
+  </TabItem>
+  <TabItem value="Multiple agents (parallel)" label="Multiple agents (parallel)">
+```python
+from typing import TypedDict
+from langgraph.types import Send
+
+class ClassificationResult(TypedDict):
+    query: str
+    agent: str
+
+def classify_query(query: str) -> list[ClassificationResult]:
+    """Use LLM to classify query and determine which agents to invoke."""
+    # Classification logic here
+    ...
+
+def route_query(state: State):
+    """Route to relevant agents based on query classification."""
+    classifications = classify_query(state["query"])
+
+    # Fan out to selected agents in parallel
+    return [
+        Send(c["agent"], {"query": c["query"]})
+        for c in classifications
+    ]
+
+classify_query函数返回分类结果，它是一个列表，每个元素是一个分类ClassificationResult，每个分类包含一个agent和子查询query。
+route_query将分类结果转换为一个Send列表，每个Send表示发送到图中目标节点的数据包，由目标节点名称，和子查询构成。
+```
+  </TabItem>
+
+</Tabs>
+
+### 状态
+
+两种实现方案：
+
+- 无状态（Stateless）：独立处理每一次请求。
+- 有状态（Stateful）：在多次请求之间维护对话历史。
+
+
+#### 无状态（Stateless）
+
+每次请求独立路由，调用之间不保留记忆。如需支持多轮对话，请参考下方【有状态】方案。
+
+路由智能体 vs 子智能体（Router vs. Subagents）
+
+两种模式都可以把任务分派给多个智能体，但**路由决策的方式不一样**：
+
+- **路由器（Router）**：单独一个路由步骤（通常只调用一次大模型，或者基于规则），对输入做分类，再分派给各个子智能体。路由器本身一般不维护对话历史、也不做多轮编排，它属于前置预处理环节。
+- **子智能体模式（Subagents / Supervisor 主管模式）**：由一个主管主智能体，在持续对话过程中动态决定接下来调用哪些子智能体。主管智能体持有上下文，可以跨多轮调用多个子智能体，编排复杂的多步骤工作流。
+
+> 
+> 选型建议：
+> 输入类别清晰、想要轻量化、结果可预期的分类分发场景，选用 Router；
+> 需要灵活、感知对话上下文的编排，由大模型根据不断变化的上下文自主决定下一步动作时，选用 Supervisor（主管）模式。
+
+#### 有状态（Stateful）
+
+面向多轮对话场景，需要在多次调用之间持久保存上下文。
+
+工具封装方案（Tool wrapper）
+
+最简单的实现方式：把无状态路由器封装成一个工具，供对话智能体调用。
+由对话智能体全权负责记忆与上下文；路由器保持无状态。
+该方案规避了在多个并行子智能体之间同步、管理对话历史的复杂问题。
+
+```python
+@tool
+def search_docs(query: str) -> str:
+    """Search across multiple documentation sources."""
+    result = workflow.invoke({"query": query})
+    return result["final_answer"]
+
+# 对话智能体将路由图当作一个普通工具使用
+conversational_agent = create_agent(
+    model,
+    tools=[search_docs],
+    system_prompt="You are a helpful assistant. Use search_docs to answer questions."
+)
+```
+
+### 完整持久化方案（Full persistence）
+
+如果你希望**路由器自身持有状态**，可以使用 LangGraph 短时记忆组件存储消息历史。
+路由分发到子智能体时，从状态中读取历史消息，并选择性地把部分消息送入子智能体上下文；
+这是**上下文工程（context-engineering）**的一种手段。
+
 
 ## 知识库
+
+路由模式（Router）属于一种多智能体架构：由路由环节对用户输入做分类，将请求分发到各个专用智能体，最后把各智能体的输出整合，生成一份综合回复。
+当企业知识分散在多个完全独立的业务领域（每个领域都需要专属智能体，配备对应的专用工具与提示词）时，该模式表现尤为出色。
+
+在本教程中，你将实现一个多数据源知识库路由程序，通过贴近真实企业的业务场景来展示上述优势。该系统会调度三类专业智能体协同工作：
+
+- **GitHub 智能体**：检索代码、Issue 以及合并请求（Pull Request）
+- **Notion 智能体**：检索内部文档与知识库 Wiki
+- **Slack 智能体**：检索相关会话线程与讨论记录
+
+当用户提问：“我该如何对 API 请求做身份认证？”，路由模块会把原始查询拆解为适配不同数据源的子问题，并行分发至对应智能体，
+再将返回结果整合为逻辑通顺的完整答案。
+
+![Router Knowledge Base Flow](/img/multi-agent/router-kb-flow.png)
+
+路由模式具备多项优势：
+
+- **并行执行**：同时查询多个数据源，相比串行方式降低响应延迟。
+- **专用智能体**：每个业务域都配有面向该领域优化的工具集与提示词。
+- **选择性路由**：并非所有查询都需要调用全部数据源，路由会智能挑选相关业务域。
+- **定向子问题**：发给每个智能体的问题都经过适配、贴合其领域，提升返回结果质量。
+- **统一整合输出**：将来自多个数据源的结果合并为一份逻辑连贯的回复。
+
+
+### 准备工作
+
+#### 安装依赖
+
+```bash
+pip install langchain
+pip install -U "langchain[ollama]"
+```
+
+这里使用Ollama提供方提供的大模型。
+
+#### 选择模型
+
+从LangChain的集成套件中选择一个聊天模型，这里选择Ollama提供方提供的大模型，例如：Qwen2.5:7b。
+
+
+### 定义状态
+首先，定义状态Schema。我们使用三种类型：
+- AgentInput：传递给每个子Agent的简单状态（只有一个查询query）。
+- AgentOutput：每个子Agent返回的结果（源名source name + 结果result）。
+- RouterState：跟踪查询、分类、结果和最终答案的主要工作流状态。
+
+代码如下：
+```python
+from typing import Annotated, Literal, TypedDict
+import operator
+
+
+class AgentInput(TypedDict):
+    """Simple input state for each subagent."""
+    query: str
+
+
+class AgentOutput(TypedDict):
+    """Output from each subagent."""
+    source: str
+    result: str
+
+
+class Classification(TypedDict):
+    """A single routing decision: which agent to call with what query."""
+    source: Literal["github", "notion", "slack"]
+    query: str
+
+
+class RouterState(TypedDict):
+    query: str
+    classifications: list[Classification]
+    results: Annotated[list[AgentOutput], operator.add]  # Reducer collects parallel results
+    final_answer: str
+```
+
+代码说明：
+- RouterState的results字段使用了一个reducer（operator.add）将并行Agent执行的输出收集到单个列表中。
+- Classification表示路由的一个具体的分类，包括Agent和输入到该Agent的子查询query。
+
+
+### 定义工具
+
+为每个知识领域创建工具。在生产系统中，这些将调用实际的API。在本节中，使用返回模拟数据实现。
+我们在3个垂直领域定义了7个工具：
+- GitHub（搜索代码工具search_code、搜索问题工具search_issues、搜索pr工具search_prs）。
+- Notion（搜索文档工具search_notion、获取页面工具get_page）。
+- Slack（搜索消息工具search_slack、获取线程工具get_thread）。
+
+代码如下：
+```python
+from langchain.tools import tool
+
+
+@tool
+def search_code(query: str, repo: str = "main") -> str:
+    """Search code in GitHub repositories."""
+    return f"Found code matching '{query}' in {repo}: authentication middleware in src/auth.py"
+
+
+@tool
+def search_issues(query: str) -> str:
+    """Search GitHub issues and pull requests."""
+    return f"Found 3 issues matching '{query}': #142 (API auth docs), #89 (OAuth flow), #203 (token refresh)"
+
+
+@tool
+def search_prs(query: str) -> str:
+    """Search pull requests for implementation details."""
+    return f"PR #156 added JWT authentication, PR #178 updated OAuth scopes"
+
+
+@tool
+def search_notion(query: str) -> str:
+    """Search Notion workspace for documentation."""
+    return f"Found documentation: 'API Authentication Guide' - covers OAuth2 flow, API keys, and JWT tokens"
+
+
+@tool
+def get_page(page_id: str) -> str:
+    """Get a specific Notion page by ID."""
+    return f"Page content: Step-by-step authentication setup instructions"
+
+
+@tool
+def search_slack(query: str) -> str:
+    """Search Slack messages and threads."""
+    return f"Found discussion in #engineering: 'Use Bearer tokens for API auth, see docs for refresh flow'"
+
+
+@tool
+def get_thread(thread_id: str) -> str:
+    """Get a specific Slack thread."""
+    return f"Thread discusses best practices for API key rotation"
+```
+
+
+### 创建智能体
+
+为每个垂直方向创建一个Agent。每个Agent都有特定于领域的工具和针对其知识来源优化的提示词。
+这三种方法都遵循相同的模式——只有工具和系统提示词不同。
+
+代码如下：
+```python
+from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
+from model_identifiers import llama3dot2_3b_identifier
+
+model = init_chat_model(llama3dot2_3b_identifier)
+
+github_agent = create_agent(
+    model,
+    tools=[search_code, search_issues, search_prs],
+    system_prompt=(
+        "You are a GitHub expert. Answer questions about code, "
+        "API references, and implementation details by searching "
+        "repositories, issues, and pull requests."
+    ),
+)
+
+notion_agent = create_agent(
+    model,
+    tools=[search_notion, get_page],
+    system_prompt=(
+        "You are a Notion expert. Answer questions about internal "
+        "processes, policies, and team documentation by searching "
+        "the organization's Notion workspace."
+    ),
+)
+
+slack_agent = create_agent(
+    model,
+    tools=[search_slack, get_thread],
+    system_prompt=(
+        "You are a Slack expert. Answer questions by searching "
+        "relevant threads and discussions where team members have "
+        "shared knowledge and solutions."
+    ),
+)
+```
+
+代码说明：
+- 代码中定义了三个Agent：github_agent、notion_agent和slack_agent，均使用了相同的模型model，不同的是
+使用了各自的工具和系统提示词。
+
+### 构建工作流
+现在使用StateGraph构建路由器工作流。工作流有四个主要步骤：
+1. 分类（Classify）：分析查询并确定用哪些子问题调用哪些Agent。
+2. 路由（Route）：使用Send并行分发到选定的Agent。
+3. 查询智能体 ( Query agents )：每个Agent接收一个简单的AgentInput并返回一个AgentOutput。
+4. 综合（Synthesize）：将收集到的结果组合成一个连贯的响应。
+
+代码如下：
+
+```python
+from pydantic import BaseModel, Field
+from langgraph.graph import StateGraph, START, END
+from langgraph.types import Send
+
+router_llm = init_chat_model(llama3dot2_3b_identifier)
+
+
+# Define structured output schema for the classifier
+class ClassificationResult(BaseModel):
+    """Result of classifying a user query into agent-specific sub-questions."""
+    classifications: list[Classification] = Field(
+        description="List of agents to invoke with their targeted sub-questions"
+    )
+
+
+def classify_query(state: RouterState) -> dict:
+    """Classify query and determine which agents to invoke."""
+    structured_llm = router_llm.with_structured_output(ClassificationResult)
+
+    result = structured_llm.invoke([
+        {
+            "role": "system",
+            "content": """Analyze this query and determine which knowledge bases to consult.
+For each relevant source, generate a targeted sub-question optimized for that source.
+
+Available sources:
+- github: Code, API references, implementation details, issues, pull requests
+- notion: Internal documentation, processes, policies, team wikis
+- slack: Team discussions, informal knowledge sharing, recent conversations
+
+Return ONLY the sources that are relevant to the query. Each source should have
+a targeted sub-question optimized for that specific knowledge domain.
+
+Example for "How do I authenticate API requests?":
+- github: "What authentication code exists? Search for auth middleware, JWT handling"
+- notion: "What authentication documentation exists? Look for API auth guides"
+(slack omitted because it's not relevant for this technical question)"""
+        },
+        {"role": "user", "content": state["query"]}
+    ])
+
+    return {"classifications": result.classifications}
+
+
+def route_to_agents(state: RouterState) -> list[Send]:
+    """Fan out to agents based on classifications."""
+    return [
+        Send(c["source"], {"query": c["query"]})
+        for c in state["classifications"]
+    ]
+
+
+def query_github(state: AgentInput) -> dict:
+    """Query the GitHub agent."""
+    result = github_agent.invoke({
+        "messages": [{"role": "user", "content": state["query"]}]
+    })
+    return {"results": [{"source": "github", "result": result["messages"][-1].content}]}
+
+
+def query_notion(state: AgentInput) -> dict:
+    """Query the Notion agent."""
+    result = notion_agent.invoke({
+        "messages": [{"role": "user", "content": state["query"]}]
+    })
+    return {"results": [{"source": "notion", "result": result["messages"][-1].content}]}
+
+
+def query_slack(state: AgentInput) -> dict:
+    """Query the Slack agent."""
+    result = slack_agent.invoke({
+        "messages": [{"role": "user", "content": state["query"]}]
+    })
+    return {"results": [{"source": "slack", "result": result["messages"][-1].content}]}
+
+
+def synthesize_results(state: RouterState) -> dict:
+    """Combine results from all agents into a coherent answer."""
+    if not state["results"]:
+        return {"final_answer": "No results found from any knowledge source."}
+
+    # Format results for synthesis
+    formatted = [
+        f"**From {r['source'].title()}:**\n{r['result']}"
+        for r in state["results"]
+    ]
+
+    synthesis_response = router_llm.invoke([
+        {
+            "role": "system",
+            "content": f"""Synthesize these search results to answer the original question: "{state['query']}"
+
+- Combine information from multiple sources without redundancy
+- Highlight the most relevant and actionable information
+- Note any discrepancies between sources
+- Keep the response concise and well-organized"""
+        },
+        {"role": "user", "content": "\n\n".join(formatted)}
+    ])
+
+    return {"final_answer": synthesis_response.content}
+```
+
+代码说明：
+- ClassificationResult是分类器的分类结果，它由所有的分类Classification构成，每个分类Classification包含一个Agent和
+输入该Agent的具体子查询query。它将控制分类器的结构化输出。
+- classify_query方法对用户输入query进行分类，决定哪个Agent调用哪个子查询query。
+这里分类的大模型router_llm与前面三个Agent使用了相同的模型，
+使用ClassificationResult来控制分类的结构化输出，在调用分类时，给定了系统提示词和用户输入。
+- 最终返回分类结果`{"classifications": result.classifications}`，它将以覆盖的方式合并到state的classifications字段中。
+- route_to_agents方法遍历分类结果，构建一个Send类型的列表，每个Send表示发送到图中特定节点的消息或数据包。Send：
+  - node (str)：要发送消息的目标节点的名称，这里是Agent。
+  - arg (Any)：发送到目标节点的状态或消息，这里是子查询query。
+- 定义了三个查询函数query_github、query_notion和query_slack，分别调用对应的Agent，最终返回results，它是一个列表，每个元素
+是一个字典，包含source和Agent的返回内容。
+- synthesize_results函数将所有Agent的结果组合成一个连贯的答案。首先格式化每个Agent的返回结果， title()是字符串str的一个方法，
+将字符串首字母大写，其余字母小写。使用的是markdown语言：
+
+`**From Github:**\n{GitHub Agent的具体结果}`
+
+`**From Notion:**\n{Notion Agent的具体结果}`
+
+`**From Slack:**\n{Slack Agent的具体结果}`
+
+最终调用router_llm模型返回最终能答案final_answer。
+
+
+### 编译工作流
+现在通过连接带有边的节点来组装工作流。
+
+```python
+workflow = (
+    StateGraph(RouterState)
+    .add_node("classify", classify_query)
+    .add_node("github", query_github)
+    .add_node("notion", query_notion)
+    .add_node("slack", query_slack)
+    .add_node("synthesize", synthesize_results)
+    .add_edge(START, "classify")
+    .add_conditional_edges("classify", route_to_agents, ["github", "notion", "slack"])
+    .add_edge("github", "synthesize")
+    .add_edge("notion", "synthesize")
+    .add_edge("slack", "synthesize")
+    .add_edge("synthesize", END)
+    .compile()
+)
+```
+
+代码说明：
+- StateGraph(RouterState)：`StateGraph`是LangGraph 的图构建器类，用来定义状态机工作流。
+  - `RouterState`：**状态结构（TypedDict）**，整张图全局共享的状态：
+    - `query`：原始用户问题
+    - `classifications`：路由决策列表，`[ {"source":"github", "query":"子问题"}, ... ]`
+    - `results`：各个子 agent 返回结果列表，带 `operator.add` reducer，并行结果自动追加合并
+    - `final_answer`：最后汇总生成的答案
+- add_node("classify", classify_query)，签名：`.add_node(node_name, node_function)`
+  - `"classify"`：**节点标识名（字符串，图内唯一）**，后续边配置用这个名字引用
+  - `classify_query`：节点执行函数，输入全局 `RouterState`，输出 `{"classifications": [...]}`，作用：调用 LLM 判断要调用哪些数据源 agent
+- add_node("github", query_github)：节点名`github`，函数`query_github`，调用 github 子 agent
+- add_node("notion", query_notion)：节点名`notion`，函数`query_notion`，调用 notion 子 agent
+- add_node("slack", query_slack)：节点名`slack`，函数`query_slack`，调用 slack 子 agent
+- add_node("synthesize", synthesize_results)：节点名`synthesize`，汇总所有结果，生成最终回答
+- add_edge(START, "classify")，签名：`.add_edge(from_node, to_node)`
+  - `START`：LangGraph 内置常量，代表**图的入口起点**
+  - 含义：工作流启动之后，第一个执行节点固定是 `classify`
+- add_conditional_edges("classify", route_to_agents, ["github", "notion", "slack"])，
+签名：`.add_conditional_edges(source_node, path_fn, possible_destinations)`
+  - `"classify"`：源节点，从哪个节点开始分支判断
+  - `route_to_agents`：**路径函数**，输入当前`RouterState`，返回 `Send` 对象列表（fan-out 扇出并行）
+    - `Send(target_node, sub_state_dict)`：给目标节点发送一份独立子状态（`AgentInput`）
+  - `["github", "notion", "slack"]`：**可选目标节点白名单**，告诉图：路径函数只能跳转到这几个节点
+
+关键：这里不是单选分支，是**并行 fan-out**；如果分类结果同时命中 github+notion，两个节点会并行跑。
+
+- add_edge("github", "synthesize")，
+每个子 agent 节点**执行完成后，都流向`synthesize`汇总节点**。
+LangGraph 会等待**所有并行分支全部跑完**，才进入`synthesize`（barrier 同步等待），依赖`results`的`operator.add`把多个 agent 结果收集在一起。
+- add_edge("synthesize", END)添加一条从synthesize节点到END节点的边。END是LangGraph 内置常量，代表图结束节点。
+- compile()
+把上面所有节点、边、条件分支编译成一个可调用的 `CompiledGraph` 对象，得到 `workflow`，之后调用 `workflow.invoke(初始状态)` 运行。
+
+
+![Router Demo Flow](/img/multi-agent/router-demo-flow.png)
+
+流程说明：
+
+1. 从START开始，进入classify节点，执行classify_query做分类，产出 `classifications:list[Classification]`。
+2. route_to_agents 根据 classifications 生成 `list[Send]`，选中的 agent节点 并行执行，没选中的不会触发。
+3. 全部选中的 agent 都跑完之后，才进入 synthesize节点 合并所有 results。
+4. 合成最终答案，结束。
+
+### 测试
+
+用跨越多个知识领域的查询测试路由器：
+
+```python
+result = workflow.invoke({
+    "query": "How do I authenticate API requests?"
+})
+
+print("Original query:", result["query"])
+print("\nClassifications:")
+for c in result["classifications"]:
+    print(f"  {c['source']}: {c['query']}")
+print("\n" + "=" * 60 + "\n")
+print("Final Answer:")
+print(result["final_answer"])
+```
+
+输出结果：
+````
+Original query: How do I authenticate API requests?
+
+Classifications:
+  github: auth middleware, JWT handling
+  notion: API authentication documentation, OAuth, JWT guidelines
+  slack: 
+
+============================================================
+
+Final Answer:
+**Authenticating API Requests with JWT Tokens**
+
+To authenticate API requests using JWT tokens, you can use the following approaches:
+
+### 1. Using Express-JWT
+
+You can use the `express-jwt` package to handle JWT authentication in Express.js applications. Here's an example:
+```javascript
+const express = require('express');
+const jwt = require('jsonwebtoken');
+
+const app = express();
+
+const secretKey = 'your-secret-key';
+
+app.use((req, res, next) => {
+  const token = req.header('Authorization');
+  if (!token) {
+    return res.status(401).send('Access denied');
+  }
+  jwt.verify(token, secretKey, (err, decoded) => {
+    if (err) {
+      return res.status(401).send('Invalid token');
+    }
+    req.user = decoded;
+    next();
+  });
+});
+```
+This middleware checks for the presence of a JWT token in the `Authorization` header of each request. If the token is present, it verifies the token using the secret key. If the token is valid, it extracts the user's data from the token and passes it to the next middleware.
+
+### 2. Using JSON Web Tokens (JWT) with Passport.js
+
+You can also use Passport.js, a popular authentication middleware for Node.js, to handle JWT authentication. Here's an example:
+```javascript
+const express = require('express');
+const passport = require('passport');
+const LocalStrategy = require('passport-local').Strategy;
+const jwt = require('jsonwebtoken');
+
+const app = express();
+
+const secretKey = 'your-secret-key';
+
+passport.use(new LocalStrategy({
+  usernameField: 'username',
+  passwordField: 'password',
+}, (username, password, done) => {
+  // Verify the user's credentials
+  // ...
+  const token = jwt.sign({ username }, secretKey, { expiresIn: '1h' });
+  return done(null, token);
+}));
+
+app.use(passport.initialize());
+app.use(passport.session());
+
+app.use((req, res, next) => {
+  const token = req.header('Authorization');
+  if (!token) {
+    return res.status(401).send('Access denied');
+  }
+  jwt.verify(token, secretKey, (err, decoded) => {
+    if (err) {
+      return res.status(401).send('Invalid token');
+    }
+    req.user = decoded;
+    next();
+  });
+});
+```
+This middleware uses Passport.js to authenticate users with a local strategy (username and password). After successful authentication, it generates a JWT token and passes it to the next middleware, which verifies the token using the secret key.
+
+### 3. Using a Custom Auth Middleware
+
+You can also create a custom auth middleware to handle JWT authentication. Here's an example:
+```javascript
+const authMiddleware = (req, res, next) => {
+  const token = req.header('Authorization');
+  if (!token) {
+    return res.status(401).send('Access denied');
+  }
+  jwt.verify(token, secretKey, (err, decoded) => {
+    if (err) {
+      return res.status(401).send('Invalid token');
+    }
+    req.user = decoded;
+    next();
+  });
+};
+
+app.use(authMiddleware);
+```
+This middleware checks for the presence of a JWT token in the `Authorization` header of each request. If the token is present, it verifies the token using the secret key. If the token is valid, it extracts the user's data from the token and passes it to the next middleware.
+
+**Best Practices**
+
+* Always use HTTPS to secure API requests.
+* Use a secure Client Secret and Client ID.
+* Use a secure JWT token.
+* Use a token refresh mechanism to handle token expiration.
+* Implement rate limiting to prevent abuse.
+
+By following these guidelines and best practices, you can implement secure API authentication using JWT tokens in your application.
+
+**Notion API Authentication**
+
+The Notion API provides multiple ways to authenticate API requests, including OAuth2 and JWT tokens.
+
+### OAuth2 Flow
+
+To authenticate API requests using OAuth2, you can follow these steps:
+
+1. Register an application on the Notion Developer Platform to obtain a Client ID and Client Secret.
+2. Redirect the user to the Authorization URL to initiate the authorization flow.
+3. The user grants permission for the application to access their Notion data.
+4. Redirect the user to the Token URL to obtain an access token.
+5. Use the access token to authenticate API requests.
+
+### JWT Tokens
+
+To authenticate API requests using JWT tokens, you can generate a JWT token using the `notion-jwt` library and include it in the `Authorization` header of API requests.
+
+**Example Code (JavaScript)**
+```javascript
+const jwtToken = 'your_jwt_token';
+
+fetch('https://api.notion.com/v1/pages', {
+  headers: {
+    'Authorization': `Bearer ${jwtToken}`,
+  },
+});
+```
+**Best Practices**
+
+* Always use HTTPS to secure API requests.
+* Use a secure Client Secret and Client ID.
+* Use a secure JWT token.
+* Rotate JWT tokens regularly.
+* Implement rate limiting to prevent abuse.
+
+By following these guidelines and best practices, you can implement secure API authentication using JWT tokens in your Notion API integration.
+
+**Slack API Authentication**
+
+The Slack API provides multiple ways to authenticate API requests, including Bearer tokens.
+
+**Example Code (JavaScript)**
+```javascript
+const bearerToken = 'your_bearer_token';
+
+fetch('https://slack.com/api/chat.postMessage', {
+  headers: {
+    'Authorization': `Bearer ${bearerToken}`,
+  },
+});
+```
+**Best Practices**
+
+* Always use HTTPS to secure API requests.
+* Use a secure Bearer token.
+* Rotate Bearer tokens regularly.
+* Implement rate limiting to prevent abuse.
+
+By following these guidelines and best practices, you can implement secure API authentication using Bearer tokens in your Slack API integration.
+````
+
+### 完整代码
+
+```python
+from typing import Annotated, Literal, TypedDict
+import operator
+
+
+class AgentInput(TypedDict):
+    """Simple input state for each subagent."""
+    query: str
+
+
+class AgentOutput(TypedDict):
+    """Output from each subagent."""
+    source: str
+    result: str
+
+
+class Classification(TypedDict):
+    """A single routing decision: which agent to call with what query."""
+    source: Literal["github", "notion", "slack"]
+    query: str
+
+
+class RouterState(TypedDict):
+    query: str
+    classifications: list[Classification]
+    results: Annotated[list[AgentOutput], operator.add]  # Reducer collects parallel results
+    final_answer: str
+
+
+from langchain.tools import tool
+
+
+@tool
+def search_code(query: str, repo: str = "main") -> str:
+    """Search code in GitHub repositories."""
+    return f"Found code matching '{query}' in {repo}: authentication middleware in src/auth.py"
+
+
+@tool
+def search_issues(query: str) -> str:
+    """Search GitHub issues and pull requests."""
+    return f"Found 3 issues matching '{query}': #142 (API auth docs), #89 (OAuth flow), #203 (token refresh)"
+
+
+@tool
+def search_prs(query: str) -> str:
+    """Search pull requests for implementation details."""
+    return f"PR #156 added JWT authentication, PR #178 updated OAuth scopes"
+
+
+@tool
+def search_notion(query: str) -> str:
+    """Search Notion workspace for documentation."""
+    return f"Found documentation: 'API Authentication Guide' - covers OAuth2 flow, API keys, and JWT tokens"
+
+
+@tool
+def get_page(page_id: str) -> str:
+    """Get a specific Notion page by ID."""
+    return f"Page content: Step-by-step authentication setup instructions"
+
+
+@tool
+def search_slack(query: str) -> str:
+    """Search Slack messages and threads."""
+    return f"Found discussion in #engineering: 'Use Bearer tokens for API auth, see docs for refresh flow'"
+
+
+@tool
+def get_thread(thread_id: str) -> str:
+    """Get a specific Slack thread."""
+    return f"Thread discusses best practices for API key rotation"
+
+
+from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
+from model_identifiers import llama3dot2_3b_identifier
+
+model = init_chat_model(llama3dot2_3b_identifier)
+
+github_agent = create_agent(
+    model,
+    tools=[search_code, search_issues, search_prs],
+    system_prompt=(
+        "You are a GitHub expert. Answer questions about code, "
+        "API references, and implementation details by searching "
+        "repositories, issues, and pull requests."
+    ),
+)
+
+notion_agent = create_agent(
+    model,
+    tools=[search_notion, get_page],
+    system_prompt=(
+        "You are a Notion expert. Answer questions about internal "
+        "processes, policies, and team documentation by searching "
+        "the organization's Notion workspace."
+    ),
+)
+
+slack_agent = create_agent(
+    model,
+    tools=[search_slack, get_thread],
+    system_prompt=(
+        "You are a Slack expert. Answer questions by searching "
+        "relevant threads and discussions where team members have "
+        "shared knowledge and solutions."
+    ),
+)
+
+from pydantic import BaseModel, Field
+from langgraph.graph import StateGraph, START, END
+from langgraph.types import Send
+
+router_llm = init_chat_model(llama3dot2_3b_identifier)
+
+
+# Define structured output schema for the classifier
+class ClassificationResult(BaseModel):
+    """Result of classifying a user query into agent-specific sub-questions."""
+    classifications: list[Classification] = Field(
+        description="List of agents to invoke with their targeted sub-questions"
+    )
+
+
+def classify_query(state: RouterState) -> dict:
+    """Classify query and determine which agents to invoke."""
+    structured_llm = router_llm.with_structured_output(ClassificationResult)
+
+    result = structured_llm.invoke([
+        {
+            "role": "system",
+            "content": """Analyze this query and determine which knowledge bases to consult.
+For each relevant source, generate a targeted sub-question optimized for that source.
+
+Available sources:
+- github: Code, API references, implementation details, issues, pull requests
+- notion: Internal documentation, processes, policies, team wikis
+- slack: Team discussions, informal knowledge sharing, recent conversations
+
+Return ONLY the sources that are relevant to the query. Each source should have
+a targeted sub-question optimized for that specific knowledge domain.
+
+Example for "How do I authenticate API requests?":
+- github: "What authentication code exists? Search for auth middleware, JWT handling"
+- notion: "What authentication documentation exists? Look for API auth guides"
+(slack omitted because it's not relevant for this technical question)"""
+        },
+        {"role": "user", "content": state["query"]}
+    ])
+
+    return {"classifications": result.classifications}
+
+
+def route_to_agents(state: RouterState) -> list[Send]:
+    """Fan out to agents based on classifications."""
+    return [
+        Send(c["source"], {"query": c["query"]})
+        for c in state["classifications"]
+    ]
+
+
+def query_github(state: AgentInput) -> dict:
+    """Query the GitHub agent."""
+    result = github_agent.invoke({
+        "messages": [{"role": "user", "content": state["query"]}]
+    })
+    return {"results": [{"source": "github", "result": result["messages"][-1].content}]}
+
+
+def query_notion(state: AgentInput) -> dict:
+    """Query the Notion agent."""
+    result = notion_agent.invoke({
+        "messages": [{"role": "user", "content": state["query"]}]
+    })
+    return {"results": [{"source": "notion", "result": result["messages"][-1].content}]}
+
+
+def query_slack(state: AgentInput) -> dict:
+    """Query the Slack agent."""
+    result = slack_agent.invoke({
+        "messages": [{"role": "user", "content": state["query"]}]
+    })
+    return {"results": [{"source": "slack", "result": result["messages"][-1].content}]}
+
+
+def synthesize_results(state: RouterState) -> dict:
+    """Combine results from all agents into a coherent answer."""
+    if not state["results"]:
+        return {"final_answer": "No results found from any knowledge source."}
+
+    # Format results for synthesis
+    formatted = [
+        f"**From {r['source'].title()}:**\n{r['result']}"
+        for r in state["results"]
+    ]
+
+    synthesis_response = router_llm.invoke([
+        {
+            "role": "system",
+            "content": f"""Synthesize these search results to answer the original question: "{state['query']}"
+
+- Combine information from multiple sources without redundancy
+- Highlight the most relevant and actionable information
+- Note any discrepancies between sources
+- Keep the response concise and well-organized"""
+        },
+        {"role": "user", "content": "\n\n".join(formatted)}
+    ])
+
+    return {"final_answer": synthesis_response.content}
+
+
+workflow = (
+    StateGraph(RouterState)
+    .add_node("classify", classify_query)
+    .add_node("github", query_github)
+    .add_node("notion", query_notion)
+    .add_node("slack", query_slack)
+    .add_node("synthesize", synthesize_results)
+    .add_edge(START, "classify")
+    .add_conditional_edges("classify", route_to_agents, ["github", "notion", "slack"])
+    .add_edge("github", "synthesize")
+    .add_edge("notion", "synthesize")
+    .add_edge("slack", "synthesize")
+    .add_edge("synthesize", END)
+    .compile()
+)
+
+result = workflow.invoke({
+    "query": "How do I authenticate API requests?"
+})
+
+print("Original query:", result["query"])
+print("\nClassifications:")
+for c in result["classifications"]:
+    print(f"  {c['source']}: {c['query']}")
+print("\n" + "=" * 60 + "\n")
+print("Final Answer:")
+print(result["final_answer"])
+```
+
+
+### 总结
+
+
+路由模式在以下场景下表现突出：
+
+- 独立垂直领域：相互隔离的知识域，每个领域都需要专属工具与提示词
+- 并行查询需求：适合同时向多个数据源发起查询的问题
+- 结果整合诉求：需要把多方来源的信息合并成通顺连贯的回答
+
+该模式分为三个阶段：**拆解**（分析用户问题，生成定向子问题）、**路由**（并行执行查询）、**汇总**（整合返回结果）。
+
+
+### 高级
+
+到目前为止，我们构建的路由器是无状态的（每个请求都是独立处理的，调用之间没有记忆）。对于多回合对话，需要有状态的方法。
+
+添加会话记忆的最简单方法是将无状态路由器包装为一个会话Agent可以调用的工具：
+
+```python
+from langgraph.checkpoint.memory import InMemorySaver
+
+
+@tool
+def search_knowledge_base(query: str) -> str:
+    """Search across multiple knowledge sources (GitHub, Notion, Slack).
+
+    Use this to find information about code, documentation, or team discussions.
+    """
+    result = workflow.invoke({"query": query})
+    return result["final_answer"]
+
+
+conversational_agent = create_agent(
+    model,
+    tools=[search_knowledge_base],
+    system_prompt=(
+        "You are a helpful assistant that answers questions about our organization. "
+        "Use the search_knowledge_base tool to find information across our code, "
+        "documentation, and team discussions."
+    ),
+    checkpointer=InMemorySaver(),
+)
+
+config = {"configurable": {"thread_id": "user-123"}}
+
+result = conversational_agent.invoke(
+    {"messages": [{"role": "user", "content": "How do I authenticate API requests?"}]},
+    config
+)
+print(result["messages"][-1].content)
+
+result = conversational_agent.invoke(
+    {"messages": [{"role": "user", "content": "What about rate limiting for those endpoints?"}]},
+    config
+)
+print(result["messages"][-1].content)
+```
+
+种方案让**路由器保持无状态**，而由对话智能体负责记忆与上下文管理。用户可以进行多轮对话，智能体会按需调用路由工具。
+
+
+
+
 
 
