@@ -50,7 +50,7 @@ const sidebars: SidebarsConfig = {
         'langchain/middleware/custom_middleware',
       ],
     },
-        {
+    {
       type: 'category',
       label: '高级用法',
       collapsible: true, // 设为 true 可折叠
@@ -61,8 +61,19 @@ const sidebars: SidebarsConfig = {
             'langchain/advanced-usage/multi-agent/overview',
             'langchain/advanced-usage/multi-agent/skills',
             'langchain/advanced-usage/multi-agent/router',
+            'langchain/advanced-usage/multi-agent/subagents',
+            'langchain/advanced-usage/multi-agent/handoffs',
+            'langchain/advanced-usage/multi-agent/custom_workflow',
            ]
         },
+        ],
+    },
+        {
+      type: 'category',
+      label: '智能体开发（Agent Development）',
+      collapsible: true, // 设为 true 可折叠
+      items: [
+        'langchain/agent-development/langsmith_studio',
         ],
     },
   ],

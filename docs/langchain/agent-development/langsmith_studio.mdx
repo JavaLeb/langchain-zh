@@ -1,0 +1,275 @@
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+
+# LangSmith工作室（LangSmith Studio）
+
+## 概览
+
+在本地使用 LangChain 构建智能体时，能够可视化智能体内部的执行流程、与它实时交互，并在问题出现时即时调试，会带来很大便利。LangSmith Studio 是一款免费可视化界面，可在本地电脑上开发、测试基于 LangChain 的智能体。
+
+Studio 会连接你本地正在运行的智能体，展示它执行的每一步：发给大模型的提示词、工具调用及其返回结果，还有最终输出。你可以测试不同输入、查看中间状态，无需额外编写代码或部署，就能迭代调整智能体的行为。
+
+本节介绍如何将 Studio 和本地的 LangChain 智能体搭配部署使用。
+
+这里有三个概念需要搞清楚：
+- LangSmith Studio：Studio 是面向智能体的专用集成开发环境（IDE），支持对实现了 Agent Server API 协议的智能体系统进行可视化、交互调试。
+Studio 还可与可观测能力、评估模块以及提示词上下文中心（Prompt Context Hub）的提示词管理能力联动集成。
+- LangSmith Agent Server：LangGraph CLI提供了一个本地开发服务器（也称为Agent Server），它将Agent连接到Studio。
+- LangGraph CLI：LangGraph CLI 是一款命令行工具，用于在本地构建并运行 LangSmith Agent Server。启动后的服务会开放所有 API 接口，支持执行任务、
+会话线程、智能助手等能力，并配套提供托管数据库这类支撑服务，用于检查点持久化与数据存储。
+
+
+
+Studio 支持两种工作模式：
+
+[图模式](https://docs.langchain.com/langsmith/studio#graph-mode)（Graph mode）
+**图模式**会开放全部功能集，适合需要查看智能体完整执行细节的场景，包含遍历的节点、中间状态，以及各类 LangSmith 集成能力
+（例如将运行记录加入数据集、在 Playground 中调试等）。
+
+[聊天模式](https://docs.langchain.com/langsmith/studio#chat-mode)（Chat mode）
+**聊天模式**提供更轻量化的界面，用于迭代、测试面向对话场景的智能体。适合业务人员，以及只想验证智能体整体行为效果的使用者。
+对话模式仅支持状态包含或继承 [`MessagesState`](https://docs.langchain.com/oss/python/langgraph/graph-api-state#messagesstate) 的图。
+
+
+## 准备
+
+开始之前，请确认你已准备好以下内容：
+
+- LangSmith 账号：前往 [smith.langchain.com](https://smith.langchain.com/) 免费注册或登录。
+- LangSmith API 密钥：参照文档指引 [Create an API key](https://docs.langchain.com/langsmith/create-account-api-key) 
+获取。
+
+如果不希望链路追踪数据上报到 LangSmith，可以在智能体的 `.env` 文件中设置 `LANGSMITH_TRACING=false`。
+关闭追踪后，不会有任何数据从本地服务向外传出。
+
+
+
+## 安装LangGraph CLI
+LangGraph CLI提供了一个本地开发服务器（也称为Agent Server），它将Agent连接到Studio。
+
+
+
+
+```
+本地LangChain Agent  `<===>`   Agent Server  `<===>`  LangSmith Studio
+```
+
+<Tabs>
+  <TabItem value="pip" label="pip" default>
+```bash
+  pip install -U "langgraph-cli[inmem]"
+```  
+  </TabItem>
+</Tabs>
+
+inmem表示仅安装内存模式，安装**内存版 Agent 开发服务**，配套内置的内存 Checkpointer / 内存存储，
+**不需要 PostgreSQL、Redis、Docker**，轻量化，专门给 `langgraph dev` 本地调试、对接 LangSmith Studio 用。
+
+
+## 构建项目
+
+创建如下项目结构：
+```
+my-app/
+├── src/
+│   └── agent.py
+├── .env
+└── langgraph.json
+```
+
+
+### 准备Agent
+如果已经有一个LangChain Agent，可以直接使用它。下面的例子在src/agent.py中创建了一个简单的邮件Agent：
+
+
+```python
+from langchain.agents import create_agent
+
+
+def send_email(to: str, subject: str, body: str):
+    """Send an email"""
+    email = {
+        "to": to,
+        "subject": subject,
+        "body": body
+    }
+    # ... email sending logic
+
+    return f"Email sent to {to}"
+
+
+llama3dot2_3b_identifier = "ollama:llama3.2:3b"
+agent = create_agent(
+    model=llama3dot2_3b_identifier,
+    tools=[send_email],
+    system_prompt="You are an email assistant. Always use the send_email tool.",
+)
+```
+
+### 环境变量
+
+
+Studio需要一个LangSmith API密钥来连接本地Agent。在项目的根目录中创建.env文件，并从LangSmith中添加API密钥。
+```json title=".env"
+LANGSMITH_API_KEY=lsv2...
+LANGSMITH_AGENT_ID="<your-agent-id>"
+LANGSMITH_AGENT_ENVIRONMENT="local"
+```
+
+例如：
+```
+LANGSMITH_API_KEY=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
+LANGSMITH_AGENT_ENVIRONMENT="local"
+LANGSMITH_AGENT_ID="langsmith-studio-agent"
+```
+
+### 创建LangGraph配置文件
+
+LangGraph CLI使用配置文件来定位Agent并管理依赖项。在app目录下创建一个langgraph.json文件：
+
+```json title="langgraph.json"
+{
+  "dependencies": ["."],
+  "graphs": {
+    "agent": "./src/agent.py:agent"
+  },
+  "env": ".env"
+}
+```
+
+### 在Studio中查看Agent
+启动开发服务器，将Agent连接到Studio：
+
+```bash title="powershell"
+$env:PYTHONUTF8=1
+langgraph dev
+```
+
+第一行命令将python编码设置为UTF-8。
+Windows 中文环境的默认编码（GBK/cp936）与 LangGraph 内部读取文件时实际使用的 UTF-8 编码不兼容。需要在执行langgraph
+命令前，设置编码为UTF-8。否则报错如下：
+
+```bash
+(py312) PS D:\AI-Book\大模型\LangChain\langchain\langsmith_studio\my-app> langgraph dev
+INFO:langgraph_api.cli:
+
+        Welcome to
+
+╦  ┌─┐┌┐┌┌─┐╔═╗┬─┐┌─┐┌─┐┬ ┬
+║  ├─┤││││ ┬║ ╦├┬┘├─┤├─┘├─┤
+╩═╝┴ ┴┘└┘└─┘╚═╝┴└─┴ ┴┴  ┴ ┴
+
+- 🚀 API: http://127.0.0.1:2024
+- 🎨 Studio UI: https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024
+- 📚 API Docs: http://127.0.0.1:2024/docs
+
+This in-memory server is designed for development and testing.
+For production use, please use LangSmith Deployment.
+
+
+Process SpawnProcess-1:
+Traceback (most recent call last):
+  File "D:\SOFT\miniconda3\envs\py312\Lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "D:\SOFT\miniconda3\envs\py312\Lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\uvicorn\_subprocess.py", line 80, in subprocess_started
+    target(sockets=sockets)
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\uvicorn\server.py", line 77, in run
+    return asyncio_run(self.serve(sockets=sockets), loop_factory=self.config.get_loop_factory())
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\SOFT\miniconda3\envs\py312\Lib\asyncio\runners.py", line 195, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "D:\SOFT\miniconda3\envs\py312\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\SOFT\miniconda3\envs\py312\Lib\asyncio\base_events.py", line 691, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\uvicorn\server.py", line 81, in serve
+    await self._serve(sockets)
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\uvicorn\server.py", line 88, in _serve
+    config.load()
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\uvicorn\config.py", line 494, in load
+    self.loaded_app = self.load_app()
+                      ^^^^^^^^^^^^^^^
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\uvicorn\config.py", line 428, in load_app
+    return import_from_string(self.app)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\uvicorn\importer.py", line 19, in import_from_string
+    module = importlib.import_module(module_str)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\SOFT\miniconda3\envs\py312\Lib\importlib\__init__.py", line 90, in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "<frozen importlib._bootstrap_external>", line 999, in exec_module
+  File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\langgraph_api\server.py", line 31, in <module>
+    from langgraph_api.api import (
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\langgraph_api\api\__init__.py", line 18, in <module>
+    from langgraph_api.api.a2a import a2a_routes
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\langgraph_api\api\a2a.py", line 47, in <module>
+    from langgraph_api.route import ApiRequest, ApiRoute
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\langgraph_api\route.py", line 20, in <module>
+    from langgraph_api.validation import SchemaValidator, sanitize_and_validate
+  File "D:\SOFT\miniconda3\envs\py312\Lib\site-packages\langgraph_api\validation.py", line 14, in <module>
+    openapi_str = f.read()
+                  ^^^^^^^^
+UnicodeDecodeError: 'gbk' codec can't decode byte 0x94 in position 1660: illegal multibyte sequence
+```
+
+启动成功后，如图：
+
+![LangGraph Dev](/img/agent-development/langgraph-dev.png)
+
+Agent Server启动成功后，会打印如下三个地址：
+
+- 🚀 API: http://127.0.0.1:2024
+- 🎨 Studio UI: https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024
+- 📚 API Docs: http://127.0.0.1:2024/docs
+
+在本地浏览器，输入如下地址，如果可以正常显示，说明本地agent服务器启动成功。
+
+```
+http://127.0.0.1:2024
+```
+
+例如页面会显示
+```
+{"ok":true,"services":{}}
+```
+
+
+浏览器打开Studio UI页面，如果无法连接本地Agent Server：
+
+![LangSmith Connection Fail](/img/agent-development/connection-failed.png)
+
+
+下面通过设置浏览器来解决。笔者使用的是Google浏览器。版本信息如下：
+```
+版本 158.0.8127.108（正式版本） （64 位）
+```
+
+首先浏览器打开如下页面：
+https://smith.langchain.com/
+
+然后启用【设备上的应用】。如图：
+
+![LangSmith Connection Success](/img/agent-development/connection-successed.png)
+
+成功解决后，重新打开Studio UI，如图：
+![LangSmith Studio](/img/agent-development/langsmith-studio.png)
+
+
+将 Studio 连接到本地智能体后，可以快速迭代智能体的行为。提交测试输入，查看完整执行链路，包括提示词、工具入参、
+返回结果以及 Token 消耗、延迟指标。出现异常时，Studio 会连同上下文状态捕获报错信息，帮你定位问题。
+
+开发服务支持热重载：修改代码里的提示词或工具签名，Studio 会立刻同步更新。你可以从对话链路的任意节点重新运行，验证改动，
+无需从头开始测试。这套工作流既能适配简单的单工具智能体，也可支撑复杂的多节点图结构。
