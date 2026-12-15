@@ -1,0 +1,346 @@
+
+
+
+# 部署（Deployment）
+
+本节将完整介绍一个从开发到部署的例子。
+
+一个**差旅助手**：能查天气、搜航班、代订机票。订票会触发人工审批，这正是 LangChain 前端最有价值的地方，
+因为图会在工具执行前真实暂停，前端发回批准后才继续，刷新页面状态也不会丢。
+
+
+
+
+## 本地开发
+
+### 技术选型
+| 分层 | 用途 | 选型 | 说明 |
+| --- | --- | --- | --- |
+| 后端 | 后端语言 | **Python 3.12** | 本 Demo 使用 3.12；`langgraph.json` 中同步声明 `python_version` |
+| 后端 | 依赖管理 | **uv** | 解析与安装速度远高于 pip，`uv sync` 会顺带把项目本身以 editable 方式装入 venv |
+| 后端 | Agent 框架 | **langchain 1.x + langgraph 1.x** | `create_agent` 出图，`langgraph dev` 起服务 |
+| 后端 | 开发服务器 | **LangGraph CLI**（`langgraph-cli[inmem]`） | 自带热重载、LangSmith Studio 调试界面、本地持久化 |
+| 后端 | 线上运行时 | **LangSmith Deployment** | 原 LangGraph Platform，提供持久化执行、流式、扩缩容 |
+| 前端 | 前端框架 | **Next.js 16 + React 19 + TypeScript** | App Router；也可换成 Vite，本项目选 Next 便于与后端一起部署 |
+| 前端 | Agent 接入 | **`@langchain/react` v1** | 提供 `useStream`，直接对接 Agent Server 的流式协议 |
+| 前端 | 样式 | **Tailwind CSS v4** | 零配置文件，`@import "tailwindcss"` 即可生效 |
+| 前端 | Markdown 渲染 | **react-markdown + remark-gfm** | 让模型输出的表格、列表、代码块正常显示 |
+| 交付 | 容器化 | **Docker** | 前端多阶段构建，运行时镜像只保留 standalone 产物 |
+| 交付 | 部署 | **Vercel**（前端）+ **LangSmith Deployment**（后端） | 也可全部自托管，见部署章节 |
+
+### 目录结构
+
+使用VS Code打开项目langchain-agent-demo。如图：
+![Project Dir Struct](/img/deployment/project-dir-struct.png)
+
+```
+langchain-agent-demo/
+├── backend/                      # ① Python Agent（不含任何 UI）
+│   ├── langgraph.json            #    Agent Server 的入口配置：图在哪里、环境变量文件在哪
+│   ├── pyproject.toml            #    Python 依赖（uv / pip 都认）
+│   ├── .env.example              #    密钥模板，复制成 .env 后填写
+│   └── src/agent/
+│       ├── __init__.py
+│       ├── graph.py              #    ★ 核心：create_agent + 审批中间件
+│       ├── prompts.py            #    系统提示词
+│       └── tools.py              #    3 个工具：查天气、搜航班、订机票（模拟数据）
+│
+├── frontend/                     # ② Next.js 前端
+│   ├── next.config.ts            #    standalone 输出，便于 Docker
+│   ├── package.json
+│   ├── Dockerfile                #    三阶段构建
+│   └── src/
+│       ├── app/
+│       │   ├── layout.tsx        #    HTML 骨架、字体、metadata
+│       │   ├── page.tsx          #    ★ 会话管理（localStorage 存历史）
+│       │   └── globals.css       #    Tailwind + Markdown 排版
+│       ├── components/
+│       │   ├── ChatThread.tsx    #    ★ 核心：useStream 在这里被调用
+│       │   ├── MessageItem.tsx   #    单条消息（用户气泡 / Markdown 回答 / 工具卡）
+│       │   ├── ToolCallCard.tsx  #    工具调用卡片（执行中 / 完成 / 失败）
+│       │   ├── ApprovalCard.tsx  #    人工审批卡（批准 / 拒绝 + 理由）
+│       │   ├── Composer.tsx      #    输入框（Enter 发送、Shift+Enter 换行）
+│       │   ├── Sidebar.tsx       #    侧边栏会话列表
+│       │   ├── EmptyState.tsx    #    空状态 + 快捷提问
+│       │   └── Markdown.tsx      #    Markdown 渲染器
+│       └── lib/
+│           └── agent.ts          #    类型定义、消息文本提取、工具名映射
+│
+├── docker-compose.yml            # ③ 前端镜像编排（后端部署方式见第 6 节）
+├── Makefile                      # ④ 常用命令快捷方式
+└── README.md
+```
+
+### 核心代码
+
+#### 后端代码
+系统提示词代码如下：
+```python title="prompts.py"
+SYSTEM_PROMPT = """你是「差旅小助手」，一个帮用户规划行程、查询天气与航班、并代订机票的助手。
+
+工作方式：
+1. 用户问天气时调用 get_weather；问航班时调用 search_flights，并把结果用表格展示给用户。
+2. 只有在用户明确要订票、且已知航班号和乘机人姓名时，才调用 book_flight。
+   book_flight 会触发人工审批，调用前先用一句话告诉用户「这需要你确认」。
+3. 用户没有给出航班号或乘机人姓名时，先询问，不要猜测。
+4. 回答用简体中文，语气简洁友好，重点信息用列表或表格呈现。
+5. 不要编造工具没有返回的信息（例如真实的余票、退改签政策）。
+"""
+```
+
+
+工具代码如下：
+```python title="tools.py"
+"""Agent 可以调用的工具（全部为演示用模拟数据，不依赖外部 API）。"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime
+
+from langchain_core.tools import tool
+
+_WEATHER_POOL = [
+    ("晴", 18, 29),
+    ("多云", 15, 26),
+    ("小雨", 12, 21),
+    ("阴", 14, 23),
+]
+_AIRLINES = ["MU 东航", "CA 国航", "CZ 南航", "HU 海航", "9C 春秋"]
+
+
+def _seed(text: str) -> int:
+    return int(hashlib.md5(text.encode("utf-8")).hexdigest(), 16)
+
+
+@tool
+def get_weather(city: str, date: str = "今天") -> str:
+    """查询某个城市指定日期的天气。
+
+    Args:
+        city: 城市名称，例如「合肥」「上海」。
+        date: 日期描述，例如「今天」「明天」「2026-12-20」。可省略。
+    """
+    seed = _seed(city + date)
+    sky, low, high = _WEATHER_POOL[seed % len(_WEATHER_POOL)]
+    humidity = 40 + seed % 45
+    return (
+        f"{city} {date}：{sky}，气温 {low}~{high}℃，"
+        f"湿度约 {humidity}%，{'建议带伞' if sky == '小雨' else '适合出行'}。"
+    )
+
+
+@tool
+def search_flights(origin: str, destination: str, date: str = "明天") -> str:
+    """搜索两地之间的航班，返回航班号、起降时间与价格。
+
+    Args:
+        origin: 出发城市。
+        destination: 到达城市。
+        date: 出发日期描述，可省略。
+    """
+    seed = _seed(origin + destination + date)
+    rows = []
+    for i in range(3):
+        airline = _AIRLINES[(seed + i) % len(_AIRLINES)]
+        flight_no = f"{airline.split()[0]}{1000 + (seed + i * 37) % 8000}"
+        dep_hour = 7 + i * 5
+        dep_minute = (seed + i * 13) % 6 * 10
+        price = 420 + (seed + i * 91) % 900
+        rows.append(
+            f"| {flight_no} | {airline.split()[1]} | {date} "
+            f"{dep_hour:02d}:{dep_minute:02d} | {dep_hour + 2:02d}:{dep_minute:02d} "
+            f"| ¥{price} |"
+        )
+    header = "| 航班号 | 航司 | 起飞 | 到达 | 经济舱 |\n|---|---|---|---|---|"
+    return f"{origin} → {destination}（{date}）共找到 3 个航班：\n\n{header}\n" + "\n".join(rows)
+
+
+@tool
+def book_flight(flight_no: str, passenger_name: str) -> str:
+    """为乘客预订指定航班。该操作会产生真实费用，调用前需要人工审批。
+
+    Args:
+        flight_no: 航班号，例如「MU1234」。
+        passenger_name: 乘机人姓名。
+    """
+    booking_id = "BK" + datetime.now().strftime("%m%d%H%M%S")
+    return (
+        f"预订成功：{passenger_name} 已出票，航班 {flight_no}，"
+        f"订单号 {booking_id}。请提醒旅客提前 90 分钟到达机场。"
+    )
+
+
+TOOLS = [get_weather, search_flights, book_flight]
+```
+
+代码说明：
+- 代码定义可三个工具：查询天气、搜索航班、预定航班。
+
+
+Agent代码如下：
+```python title="graph.py"
+"""Agent 图定义：LangGraph 的入口，供 `langgraph dev` / LangSmith 部署加载。"""
+
+from __future__ import annotations
+
+import os
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.chat_models import init_chat_model
+
+from agent.prompts import SYSTEM_PROMPT
+from agent.tools import TOOLS
+
+
+def _build_model():
+    """读取环境变量构造模型，默认走 OpenAI 协议。
+
+    任何兼容 OpenAI 协议的服务都可以接入（DeepSeek、通义千问、vLLM 等），
+    只要同时设置 OPENAI_BASE_URL 即可。
+    """
+    if not os.getenv("OPENAI_API_KEY"):
+        raise RuntimeError(
+            "缺少 OPENAI_API_KEY。请复制 backend/.env.example 为 backend/.env 并填入密钥。"
+        )
+
+    kwargs: dict = {"temperature": 0}
+    if base_url := os.getenv("OPENAI_BASE_URL"):
+        kwargs["base_url"] = base_url
+
+    return init_chat_model(os.getenv("AGENT_MODEL", "openai:gpt-4.1"), **kwargs)
+
+
+graph = create_agent(
+    model=_build_model(),
+    tools=TOOLS,
+    system_prompt=SYSTEM_PROMPT,
+    middleware=[
+        # 订票是「有副作用」的动作：执行前暂停，等人在前端点确认。
+        # 恢复时前端发送 {"decisions": [{"type": "approve"}]}。
+        HumanInTheLoopMiddleware(interrupt_on={"book_flight": True}),
+    ],
+    name="travel_agent",
+)
+```
+
+#### 前端代码
+
+
+
+
+### 启动后端
+
+#### 进入目录
+进入项目后端目录backend：
+```bash
+cd langchain-agent-demo/backend
+```
+
+或者使用VS Code，在backend目录上右键，选择 Open in Integrated Terminal。
+
+
+#### 创建环境
+
+如果没有安装uv，执行如下命令安装uv：
+```bash
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+使用uv安装依赖：
+```bash
+uv sync
+```
+安装成功后，如图：
+
+![UV Sync Success](/img/deployment/uv-sync-success.png)
+
+#### 配置环境变量
+
+复制配置样例文件：
+```bash
+cp .env.example .env
+```
+
+.env内容如下：
+```
+LANGSMITH_API_KEY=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
+
+OPENAI_API_KEY=ollama
+OPENAI_BASE_URL=http://localhost:11434/v1
+AGENT_MODEL=openai:qwen2.5:7b
+```
+
+Ollama平台不需要OPENAI_API_KEY，这里可以随便填写个字符串。AGENT_MODEL的openai不是提供方，而是**协议**，
+意思是「用 OpenAI 的 SDK 和请求格式去调」。
+
+#### 启动
+
+```bash
+$env:PYTHONUTF8=1
+uv run langgraph dev --port 2024
+```
+
+永久设置编码：
+```bash
+setx PYTHONUTF8 1
+```
+设置需要重新打开VS Code才生效。
+
+查询设置是否成功：
+```bash
+uv run python -c "import sys; print(sys.flags.utf8_mode, sys.getdefaultencoding())"
+```
+
+启动成功后，浏览器会打开Studio UI。如图：
+
+![Project Studio UI](/img/deployment/project-studio-ui-.png)
+
+页面可用于测试后端Agent。
+
+### 启动前端
+
+#### 进入目录
+
+进入项目后端目录frontend：
+```bash
+cd langchain-agent-demo/frontend
+```
+
+#### 安装依赖
+
+```bash
+npm install
+```
+安装成功后，如图：
+![Project Npm Install](/img/deployment/project-npm-install.png)
+
+#### 环境变量
+
+```bash
+# 告诉前端后端在哪
+echo "NEXT_PUBLIC_LANGGRAPH_API_URL=http://127.0.0.1:2024" > .env.local
+```
+
+
+#### 启动
+
+```bash
+npm run dev
+```
+启动成功后，如图：
+![Project Npm Run Dev](/img/deployment/project-npm-run-dev.png)
+
+使用浏览器访问`http://localhost:4000/`，如图：
+
+![Project Frontend UI](/img/deployment/project-frontend-ui.png)
+
+点第一条快捷提问，应该能看到恢复（提前启动Ollama平台）。如图：
+
+![Project Assistant Demo](/img/deployment/project-assistant-demo.png)
+
+点击页面快捷提问“帮我订 MU1234，乘机人张三，12 月 20 日合肥飞上海”，验证人工审批，如图：
+![Project Human Approve](/img/deployment/project-human-approve.png)
+
+## 生产部署

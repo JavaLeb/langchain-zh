@@ -76,6 +76,13 @@ const sidebars: SidebarsConfig = {
         'langchain/agent-development/langsmith_studio',
         ],
     },
+        {
+      type: 'category',
+      label: '生产',
+      collapsible: true, // 设为 true 可折叠
+      items: ['langchain/production/deployment', 
+      ],
+    },
   ],
 
     langGraphSidebar: [
