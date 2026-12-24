@@ -1,0 +1,147 @@
+# 概念（Concepts）
+
+
+
+
+## 运行时、框架和工具包
+
+> 理解 LangChain、LangGraph 和 Deep Agents 之间的区别，以及何时使用它们
+
+LangChain 维护着多个开源包来帮助你构建智能体。每个包在智能体开发栈中服务于不同的目的。理解[智能体框架](#agent-frameworks-like-langchain)、[智能体运行时](#agent-runtimes-like-langgraph)和[智能体工具包](#agent-harnesses-like-the-deep-agents-sdk)之间的区别，有助于你为需求选择合适的工具。
+
+<table>
+  <thead>
+    <tr>
+      <th />
+
+      <th>运行时</th>
+      <th>框架</th>
+      <th>工具包</th>
+    </tr>
+  </thead>
+
+  <tbody>
+    <tr>
+      <td>价值增益</td>
+      <td><ul><li>持久化执行</li><li>流式传输</li><li>人在回路</li><li>持久化</li></ul></td>
+      <td><ul><li>抽象</li><li>集成</li></ul></td>
+      <td><ul><li>预定义工具</li><li>提示词</li><li>子智能体</li></ul></td>
+    </tr>
+
+    <tr>
+      <td>使用场景</td>
+      <td><ul><li>底层控制</li><li>长时间运行、有状态的工作流和智能体</li></ul></td>
+      <td><ul><li>快速入门</li><li>标准化团队构建方式</li></ul></td>
+      <td><ul><li>更自主的智能体</li><li>面对复杂、非确定性任务的智能体</li></ul></td>
+    </tr>
+
+    <tr>
+      <td>选项</td>
+      <td><ul><li>LangGraph</li><li>Temporal</li><li>Inngest</li></ul></td>
+      <td><ul><li>LangChain</li><li>Vercel 的 AI SDK</li><li>CrewAI</li><li>OpenAI Agents SDK</li><li>Google ADK</li><li>LlamaIndex</li></ul></td>
+      <td><ul><li>Deep Agents SDK</li><li>Claude Agent SDK</li><li>Manus</li></ul></td>
+    </tr>
+  </tbody>
+</table>
+
+### 智能体框架（如 LangChain）
+
+智能体框架提供抽象，使基于 LLM 的构建更容易上手。
+
+[LangChain](https://docs.langchain.com/oss/python/langchain/overview.md) 是一个智能体框架，提供结构化内容块、智能体循环和中间件等抽象。
+
+LangChain 的抽象设计为易于上手，同时仍为高级用例提供所需的灵活性。
+
+虽然 LangChain 构建在 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview.md) 之上，但使用 LangChain 并不需要了解 LangGraph。
+
+智能体框架的其他示例包括 [Vercel 的 AI SDK](https://ai-sdk.dev/docs/introduction)、[CrewAI](https://www.crewai.com/)、[OpenAI Agents SDK](https://openai.github.io/openai-agents-python/)、[Google ADK](https://google.github.io/adk-docs/)、[LlamaIndex](https://www.llamaindex.ai/) 等。
+
+#### 何时使用 LangChain
+
+在以下情况使用 LangChain：
+
+* 你想快速构建智能体和自主应用。
+* 你需要模型、工具和智能体循环的标准抽象。
+* 你想要一个易于使用但仍提供灵活性的框架。
+* 你正在构建简单的智能体应用，没有复杂的编排需求。
+
+### 智能体运行时（如 LangGraph）
+
+智能体运行时提供在生产环境中运行智能体的工具。
+支持的工具可能包括：
+
+* **持久化执行**：智能体在故障后仍能持久运行，可以长时间运行，并从上次中断处恢复。
+* **流式传输**：支持流式工作流和响应。
+* **人在回路**：通过检查和修改智能体状态来引入人工监督。
+* **持久化**：线程级和跨线程的状态管理持久化。
+* **底层控制**：无需高层抽象，直接控制智能体编排。
+
+[LangGraph](https://docs.langchain.com/oss/python/langgraph/overview.md) 是一个底层编排框架和运行时，用于构建、管理和部署长时间运行、有状态的智能体。
+
+智能体框架通常层次更高，并运行在智能体运行时之上。
+例如，LangChain 1.0 构建在 LangGraph 之上。
+
+智能体运行时的其他示例包括 [Temporal](https://temporal.io/)、[Inngest](https://www.inngest.com/) 以及其他持久化执行引擎。
+
+#### 何时使用 LangGraph
+
+在以下情况使用 LangGraph：
+
+* 你需要对智能体编排进行细粒度、底层控制。
+* 你需要为长时间运行、有状态的智能体提供持久化执行。
+* 你正在构建结合确定性步骤和智能体步骤的复杂工作流。
+* 你需要用于智能体部署的生产级基础设施。
+
+### 智能体工具包（如 Deep Agents SDK）
+
+智能体工具包是带有内置工具和能力的、有主见的、开箱即用的框架，用于构建复杂的、长时间运行的智能体。
+支持的工具可能包括：
+
+* **规划能力**：使用待办事项列表跟踪多个任务。
+* **任务委派**：委派工作并通过子智能体保持上下文干净。
+* **文件系统**：在不同可插拔存储后端上读写文件。
+* **令牌管理**：对话历史摘要和大工具结果驱逐。
+
+[Deep Agents SDK](https://docs.langchain.com/oss/python/deepagents/overview.md) 构建在 LangGraph 之上，增加了规划能力、用于上下文管理的文件系统、生成子智能体的能力等。
+Deep Agents 专为需要规划和分解的复杂、多步骤任务而设计。
+
+示例任务包括处理搜索结果、脚本以及状态中的其他工件。
+
+智能体工具包的其他示例包括 [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview)、[Manus](https://manus.im/) 以及其他编码 CLI。
+
+#### 何时使用 Deep Agents
+
+在以下情况使用 Deep Agents：
+
+* 你正在构建长时间运行的智能体。
+* 你正在构建需要处理复杂、多步骤任务的智能体。
+* 你想使用预定义工具，例如文件系统操作、bash 执行和自动上下文工程。
+* 你想使用预定义提示词和子智能体。
+
+从 [LangSmith Managed Agents](https://docs.langchain.com/langsmith/python/managed-agents-overview.md) 开始，在生产环境中运行该工具包而无需管理基础设施。或者，为了在使用相同 Deep Agents 工具包的同时获得最大灵活性，使用 [Deep Agents SDK](https://docs.langchain.com/oss/python/deepagents/overview.md#self-host-with-the-sdk) 并自行托管智能体，或运行自定义 [Agent Server](https://docs.langchain.com/langsmith/agent-server.md)。
+
+### 功能比较
+
+虽然你可以使用 LangChain、LangGraph 和 Deep Agents 完成类似的任务，但集成它们的层次不同：
+
+| 功能 | LangGraph | LangChain | Deep Agents |
+| - | - | - | - |
+| 短期记忆 | [短期记忆](https://docs.langchain.com/oss/python/langgraph/add-memory.md#add-short-term-memory) | [短期记忆](https://docs.langchain.com/oss/python/langchain/short-term-memory.md) | [`StateBackend`](https://docs.langchain.com/oss/python/deepagents/backends#statebackend) |
+| 长期记忆 | [长期记忆](https://docs.langchain.com/oss/python/langgraph/add-memory.md#add-long-term-memory) | [长期记忆](https://docs.langchain.com/oss/python/langchain/long-term-memory.md) | [长期记忆](https://docs.langchain.com/oss/python/deepagents/memory.md) |
+| 技能 | - | [多智能体技能](https://docs.langchain.com/oss/python/langchain/multi-agent/skills.md) | [技能](https://docs.langchain.com/oss/python/deepagents/skills.md) |
+| 子智能体 | [子图](https://docs.langchain.com/oss/python/langgraph/use-subgraphs.md) | [多智能体子智能体](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents.md) | [子智能体](https://docs.langchain.com/oss/python/deepagents/subagents.md) |
+| 人在回路 | [中断](https://docs.langchain.com/oss/python/langgraph/interrupts.md) | [人在回路中间件](https://docs.langchain.com/oss/python/langchain/human-in-the-loop.md) | [`interrupt_on` 参数](https://docs.langchain.com/oss/python/deepagents/harness#human-in-the-loop) |
+| 流式传输 | [流式传输](https://docs.langchain.com/oss/python/langgraph/streaming.md) | [智能体流式传输](https://docs.langchain.com/oss/python/langchain/streaming.md) | [流式传输](https://docs.langchain.com/oss/python/deepagents/streaming.md) |
+
+### 了解更多
+
+* [LangChain 概览](https://docs.langchain.com/oss/python/langchain/overview.md)
+* [LangGraph 概览](https://docs.langchain.com/oss/python/langgraph/overview.md)
+* [LangSmith Managed Agents](https://docs.langchain.com/langsmith/python/managed-agents-overview.md)
+* [Deep Agents 概览](https://docs.langchain.com/oss/python/deepagents/overview.md)
+
+***
+
+[将这些文档连接](https://docs.langchain.com/use-these-docs.md)到你所选的智能体，通过 MCP 获取实时答案。
+
+[在 GitHub 上编辑此页面](https://github.com/langchain-ai/docs/edit/main/src/oss/concepts/products.mdx)或[提交问题](https://github.com/langchain-ai/docs/issues/new/choose)。

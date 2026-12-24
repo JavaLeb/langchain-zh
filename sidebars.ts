@@ -24,7 +24,9 @@ const sidebars: SidebarsConfig = {
       label: '开始',
       collapsible: true, // 设为 true 可折叠
       items: ['langchain/start/install', 
-        'langchain/start/quick_start'],
+        'langchain/start/quick_start',
+        'langchain/start/conceptual_overview',
+      ],
     },
     {
       type: 'category',
